@@ -71,7 +71,7 @@ def normalize_experience_callbacks(
                     "includes": [],
                     "meetingPoint": locations.get(location_id, ""),
                     "cancellation": "Provider policy applies",
-                    "providerNote": "Independent mock experience provider",
+                    "providerNote": "Simulated experience for this prototype. The places are real; the operator, price and slots are not.",
                     "_beckn": {
                         "kind": "experience",
                         "bpp_id": context.get("bpp_id", ""),

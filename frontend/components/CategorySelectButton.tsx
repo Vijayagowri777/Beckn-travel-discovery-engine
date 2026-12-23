@@ -58,6 +58,7 @@ export default function CategorySelectButton({
   const [finalQuoteAmount, setFinalQuoteAmount] = useState("");
   const [quoteBreakup, setQuoteBreakup] = useState<Array<{ title?: string; price?: { currency?: string; value?: string } }>>([]);
   const [priceChanged, setPriceChanged] = useState(false);
+  const [searchTotal, setSearchTotal] = useState("");
   const [acceptedFinalQuote, setAcceptedFinalQuote] = useState(false);
   const [editingDetails, setEditingDetails] = useState(false);
   const [customerFormOpen, setCustomerFormOpen] = useState(false);
@@ -153,6 +154,7 @@ export default function CategorySelectButton({
       setFinalQuoteAmount(finalPrice?.value ?? "");
       setQuoteBreakup(result.order?.quote?.breakup ?? []);
       setPriceChanged(result.price_changed === true);
+      setSearchTotal(result.search_total?.value ? `${result.search_total.currency ?? ""} ${result.search_total.value}`.trim() : "");
     } else if (result.init_state === "INIT_REQUESTED" || result.init_state === "PENDING_PROVIDER") {
       setInitState("pending");
     }
@@ -588,7 +590,7 @@ export default function CategorySelectButton({
                 ))}
                 {!quoteBreakup.length && <p><span>Provider quote</span><strong>{finalQuote}</strong></p>}
                 <div className="stay-review-total"><span>Total</span><strong>{finalQuote}</strong></div>
-                {priceChanged && <p className="stay-review-price-change" role="status">The provider updated the price from {quote} to {finalQuote}. Your acceptance is required before confirming.</p>}
+                {priceChanged && <p className="stay-review-price-change" role="status">The provider updated the price from {searchTotal || quote} to {finalQuote}. Your acceptance is required before confirming.</p>}
                 <p className="stay-review-terms">Simulated booking only. No payment is collected and initialization does not reserve inventory.</p>
                 {providerStatusText && <p role="status" className="stay-review-status">{providerStatusText}</p>}
                 {orderId && <button className="stay-review-text-button" type="button" onClick={() => void checkProviderStatus()} disabled={refreshing}>
@@ -664,7 +666,7 @@ export default function CategorySelectButton({
                   ))}
                   {!quoteBreakup.length && <p><span>Provider quote</span><strong>{finalQuote}</strong></p>}
                   <div className="stay-review-total"><span>Total</span><strong>{finalQuote}</strong></div>
-                  {priceChanged && <p className="stay-review-price-change" role="status">The provider updated the price from {quote} to {finalQuote}. Your acceptance is required before confirming.</p>}
+                  {priceChanged && <p className="stay-review-price-change" role="status">The provider updated the price from {searchTotal || quote} to {finalQuote}. Your acceptance is required before confirming.</p>}
                   <p className="stay-review-terms">Simulated booking only. No payment is collected. Availability is not reserved by initialization.</p>
                   {providerStatusText && <p role="status" className="stay-review-status">{providerStatusText}</p>}
                   {orderId && <button className="stay-review-text-button" type="button" onClick={() => void checkProviderStatus()} disabled={refreshing}>

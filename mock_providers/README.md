@@ -39,7 +39,7 @@ consistent:
    ```
 
    The independent experience provider is available at
-   `http://localhost:5005/docs` and owns `mock_experience/data.json`. It uses
+   `http://localhost:5005/docs` and owns `mock_experience/catalog.json`. It uses
    the TDE experience conventions documented in
    `docs/protocol-baseline.md`; it is not an official tourism profile.
 
@@ -61,7 +61,7 @@ consistent:
    npm run dev -- --hostname 127.0.0.1 --port 3000
    ```
 
-Each provider reads only its own `data.json` inventory and posts callbacks to
+Each provider reads only its own `catalog.json` and posts callbacks to
 the BAP URI in the search context. The gateway fans out independently, so a
 provider connection failure does not cancel requests to healthy providers.
 
@@ -74,7 +74,7 @@ eligible room type. Each item includes a provider/property/room-scoped ID,
 room capacity and availability, requested dates/counts, nightly per-room
 price, currency, hotel metadata, amenities, and images.
 
-Hotel JSON availability seeds each provider's durable room-night inventory.
+Hotel availability in `catalog.json` seeds each provider's durable room-night inventory.
 Discovery and selection read the runtime provider-owned balance; initialization
 does not reserve rooms. A successful `confirm`/`on_confirm` atomically deducts
 rooms for every occupied night (the check-out date is excluded). Experiences

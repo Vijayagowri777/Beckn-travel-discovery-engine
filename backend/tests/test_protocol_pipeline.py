@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from app.api.search import router as search_router
 from app.api.on_search import router as callback_router
 from app.core.config import settings
+from app.services.search_cache import SearchCache
 from protocol.signing import Identity
 from scripts.provision_beckn_keys import provision
 
@@ -26,6 +27,16 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mock_providers"))
 from common.server import create_app
 from mock_gateway.main import app as gateway
+
+
+def offers(*kinds):
+    """How many Vijayawada to Hyderabad services these providers sell."""
+    return sum(
+        (service["from"]["city"], service["to"]["city"]) == ("Vijayawada", "Hyderabad")
+        for kind in kinds
+        for service in json.loads(
+            (ROOT / "mock_providers" / f"mock_{kind}" / "catalog.json").read_text(encoding="utf-8"))["services"]
+    )
 
 
 class RoutingTransport(httpx.AsyncBaseTransport):
@@ -50,11 +61,13 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.stack = ExitStack()
         self.stack.enter_context(patch.dict("os.environ", {"BECKN_KEYS_DIR": str(home), "DELAY_SECONDS": "0", "FAIL_RATE": "0"}))
         self.stack.enter_context(patch.object(settings, "gateway_url", "http://localhost:9000"))
-        self.stack.enter_context(patch.object(settings, "search_timeout_seconds", .2))
+        self.stack.enter_context(patch.object(settings, "search_window_seconds", 1))
         self.repository = AsyncMock()
         module = importlib.import_module("app.api.search")
         self.stack.enter_context(patch.object(module, "TransportSnapshotRepository", return_value=self.repository))
         self.stack.enter_context(patch.object(module, "get_db", return_value=None))
+        self.cache = SearchCache(60)
+        self.stack.enter_context(patch.object(module, "search_cache", self.cache))
         bap = FastAPI(); bap.include_router(search_router); bap.include_router(callback_router)
         self.apps = {8000: bap, 9000: gateway}
         for port, name in ((5001, "bus"), (5002, "train"), (5003, "flight")):
@@ -77,16 +90,18 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         return await self.client.get("http://localhost:8000/api/search", params={"from":origin,"to":"Hyderabad","date":tomorrow,"travellers":travellers,"tab":"travel"})
 
     async def test_signed_gateway_three_providers_callbacks_and_snapshot(self):
-        for _ in range(2):
-            response = await self.search()
+        for travellers in (2, 2, 3):
+            response = await self.search(travellers=travellers)
             self.assertEqual(response.status_code, 200, response.text)
             data = response.json()
             self.assertEqual(data["providers_expected"], 3)
             self.assertEqual(data["providers_replied"], 3)
             self.assertFalse(data["partial_results"])
-            self.assertEqual(data["counts"]["transport"], 8)
-            self.assertTrue(all(o["totalPrice"] == o["unitPrice"]*2 for o in data["transport"]))
-        self.assertEqual(self.repository.save_many.await_count, 2)
+            self.assertEqual(data["counts"]["transport"], offers("bus", "train", "flight"))
+            self.assertTrue(all(o["totalPrice"] == o["unitPrice"]*travellers for o in data["transport"]))
+        # The repeated search came from the cache but still saved its own snapshot.
+        saved = self.repository.save_many.await_args_list
+        self.assertEqual(len({call.kwargs["transaction_id"] for call in saved}), 3)
         self.assertEqual(sum(p==8000 and path=="/api/on_search" for p,path in self.transport.calls), 6)
 
     async def test_partial_empty_and_zero_provider_recovery(self):
@@ -94,7 +109,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         response = await self.search()
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["providers_replied"], 2)
-        self.assertEqual(response.json()["counts"]["transport"], 5)
+        self.assertEqual(response.json()["counts"]["transport"], offers("train", "flight"))
         self.assertTrue(response.json()["partial_results"])
         response = await self.search("Unsupported city")
         self.assertEqual(response.status_code, 200)
@@ -103,7 +118,50 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.down.update({5002,5003})
         self.assertEqual((await self.search()).status_code, 504)
         self.down.clear()
-        self.assertEqual((await self.search()).json()["counts"]["transport"], 8)
+        self.assertEqual((await self.search()).json()["counts"]["transport"], offers("bus", "train", "flight"))
+
+    async def test_repeated_search_is_cached_until_a_booking_changes_availability(self):
+        first = (await self.search("Vijayawada")).json()
+        calls = len(self.transport.calls)
+        repeat = (await self.search(" vijayawada ")).json()
+        self.assertEqual((first["cached"], repeat["cached"]), (False, True))
+        self.assertEqual(repeat["transport"], first["transport"])
+        self.assertEqual(repeat["prices_checked_at"], first["prices_checked_at"])
+        self.assertNotEqual(repeat["transaction_id"], first["transaction_id"])
+        self.assertEqual(len(self.transport.calls), calls + 1)  # only the search itself
+        self.cache.clear()
+        self.assertFalse((await self.search()).json()["cached"])
+
+    async def test_hybrid_search_uses_the_index_and_rechecks_only_the_budget(self):
+        from app.services import discovery
+        from app.services.discovery_index import DiscoveryIndex
+        clock = [0.0]
+        index = DiscoveryIndex(max_age_seconds=600, default_change_rate=1 / 60, clock=lambda: clock[0])
+        with (patch.object(settings, "discovery_mode", "hybrid"), patch.object(settings, "probe_budget", 1),
+              patch.object(settings, "probe_window_seconds", 1), patch.object(discovery, "discovery_index", index),
+              patch.object(discovery, "_providers_by_tab", {})):
+            first = (await self.search()).json()
+            repeat = (await self.search()).json()
+            calls = len(self.transport.calls)
+            clock[0] = 120
+            later = (await self.search()).json()
+        self.assertEqual([r["counts"]["transport"] for r in (first, repeat, later)], [offers("bus", "train", "flight")] * 3)
+        self.assertEqual({o["id"] for o in later["transport"]}, {o["id"] for o in first["transport"]})
+        # Nothing was old enough to check on the repeat; later one provider was asked directly.
+        self.assertFalse(any(o["priceConfirmed"] for o in repeat["transport"]))
+        ports = [port for port, path in self.transport.calls[calls:] if path == "/search"]
+        self.assertEqual(len(ports), 1)
+        self.assertNotIn(9000, ports)
+
+    async def test_slow_gateway_cannot_exceed_the_search_window(self):
+        async def slow(*_args):
+            await asyncio.sleep(5)
+        module = importlib.import_module("app.api.search")
+        started = asyncio.get_running_loop().time()
+        with patch.object(module, "signed_post", slow):
+            response = await self.search()
+        self.assertEqual(response.status_code, 504)
+        self.assertLess(asyncio.get_running_loop().time() - started, 2)
 
     async def test_unsigned_gateway_provider_and_callback_rejected(self):
         from backend.tests.test_protocol_recovery import pair

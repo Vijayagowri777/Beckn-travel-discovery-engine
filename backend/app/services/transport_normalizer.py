@@ -124,12 +124,17 @@ def _normalize_item(
     unit_price = price_value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     price_text = f"{currency} {unit_price:g}".strip()
     descriptor = item.get("descriptor")
+    details = _tag_values(item, "SERVICE_DETAILS")
     description = ""
     if isinstance(descriptor, dict):
         description = _text(descriptor.get("short_desc")) or _text(descriptor.get("long_desc")) or ""
 
+    if not description:
+        description = " · ".join(details[code] for code in ("CABIN", "CLASS", "BUS_TYPE") if details.get(code))
+
     result = {
         "id": f"{provider_id}:{item_id}",
+        "name": _descriptor_text(descriptor, "name"),
         "provider": provider_name,
         "type": mode,
         "departure": departure,
@@ -144,7 +149,7 @@ def _normalize_item(
             if stop_count == 1
             else f"{stop_count} stops"
             if stop_count is not None
-            else ""
+            else details.get("STOPS", "")
         ),
         "price": price_text,
         "priceNum": float(unit_price),
@@ -155,7 +160,7 @@ def _normalize_item(
         "description": description,
         "amenities": [],
         "cancellation": "",
-        "providerNote": "",
+        "providerNote": _tag_values(item, "DATA_SOURCE").get("NOTE", ""),
     }
     protocol_availability = int(availability) if availability.is_integer() else availability
     result["_beckn"] = {
@@ -254,6 +259,17 @@ def _mode(item: dict[str, Any], fulfillment: dict[str, Any]) -> str:
                 break
     modes = {"FLIGHT": "Flight", "TRAIN": "Train", "BUS": "Bus"}
     return modes.get(str(raw_mode).upper(), _text(raw_mode) or "")
+
+
+def _tag_values(item: dict[str, Any], code: str) -> dict[str, str]:
+    for tag in item.get("tags") or []:
+        if isinstance(tag, dict) and _descriptor_text(tag.get("descriptor"), "code") == code:
+            return {
+                entry["descriptor"]["code"]: _text(entry.get("value"))
+                for entry in tag.get("list") or []
+                if isinstance(entry, dict) and isinstance(entry.get("descriptor"), dict) and entry["descriptor"].get("code")
+            }
+    return {}
 
 
 def _availability_count(quantity: Any) -> float | None:

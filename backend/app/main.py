@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
@@ -6,6 +7,7 @@ from fastapi import FastAPI
 
 from app.core.database import close_mongo, connect_to_mongo, get_db, initialize_indexes
 from app.core.config import settings
+from app.services.discovery import index_enabled, refresh_forever
 from protocol.signing import Identity
 from protocol.contracts import prepare_discovery_validation, prepare_order_validation
 
@@ -18,9 +20,15 @@ async def lifespan(app: FastAPI):
     prepare_order_validation()
     connect_to_mongo()
     await initialize_indexes()
-    app.state.http_client = httpx.AsyncClient(timeout=5, trust_env=False)
+    # Servers close idle connections after 5 s, so drop ours earlier than that.
+    app.state.http_client = httpx.AsyncClient(
+        timeout=5, trust_env=False, limits=httpx.Limits(keepalive_expiry=2),
+    )
     app.state.beckn_identity = Identity.load(settings.bap_id)
+    refresher = asyncio.create_task(refresh_forever(app)) if index_enabled() else None
     yield
+    if refresher:
+        refresher.cancel()
     await app.state.http_client.aclose()
     await close_mongo()
 
@@ -59,6 +67,9 @@ app.include_router(bookings_router)
 
 from app.api.trips import router as trips_router
 app.include_router(trips_router)
+
+from app.api.metrics import router as metrics_router
+app.include_router(metrics_router)
 
 from app.api.auth import router as auth_router
 app.include_router(auth_router)

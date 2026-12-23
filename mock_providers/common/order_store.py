@@ -186,6 +186,21 @@ def get_inventory_available(provider_id: str, resource_key: str, initial_capacit
     return int(row["available"])
 
 
+def read_inventory(provider_id: str, capacities: dict[str, int]) -> dict[str, int]:
+    """What is left of each resource, in one query. Anything never booked has its full capacity."""
+    if not capacities:
+        return {}
+    store = _mongo_store(provider_id)
+    if store is not None:
+        return store.read_inventory(provider_id, capacities)
+    marks = ",".join("?" * len(capacities))
+    with closing(_connect(provider_id)) as database:
+        rows = database.execute(
+            f"SELECT resource_key, available FROM inventory WHERE resource_key IN ({marks})", list(capacities)
+        ).fetchall()
+    return capacities | {row["resource_key"]: int(row["available"]) for row in rows}
+
+
 def confirm_provider_order(
     *,
     provider_id: str,

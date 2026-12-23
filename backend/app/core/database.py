@@ -2,6 +2,7 @@ from pymongo import AsyncMongoClient
 from pymongo.asynchronous.database import AsyncDatabase
 
 from app.core.config import settings
+from app.repositories.journeys import JourneyRepository
 from app.repositories.sessions import SessionRepository
 from app.repositories.refresh_tokens import RefreshTokenRepository
 from app.repositories.itineraries import ItineraryRepository
@@ -44,3 +45,4 @@ async def initialize_indexes() -> None:
     await ItineraryRepository(database).ensure_indexes()
     await TransportSelectionRepository(database).ensure_indexes()
     await TripRepository(database).ensure_indexes()
+    await JourneyRepository(database, settings.journey_retention_days).ensure_indexes()

@@ -66,15 +66,19 @@ def _storage_error_callback(request: dict, provider: dict, action: str) -> dict:
 _STORAGE_ERRORS = (PyMongoError, MongoStorageConfigurationError, MongoTransactionsUnsupported)
 
 
+def load_catalog(provider_dir: Path) -> dict:
+    """The provider's offers. MongoDB keeps only its bookings and remaining seats."""
+    return json.loads((provider_dir / "catalog.json").read_text(encoding="utf-8"))
+
+
 def create_app(provider_dir: Path) -> FastAPI:
     load_dotenv(provider_dir / ".env")
-    data = json.loads((provider_dir / "data.json").read_text(encoding="utf-8"))
+    data = load_catalog(provider_dir)
     if mongo_storage_enabled(data["provider"]["bpp_id"]):
         os.environ["MOCK_PROVIDER_BPP_ID"] = data["provider"]["bpp_id"]
         os.environ["MOCK_PROVIDER_ID"] = data["provider"]["id"]
         store = get_mongo_provider_store()
         store.verify_transactions()
-        data = store.load_catalog(data["provider"]["bpp_id"])
         store.ensure_indexes()
     name = data["provider"]["name"]
     delay = float(os.getenv("DELAY_SECONDS", "0.5"))
@@ -404,15 +408,12 @@ def create_app(provider_dir: Path) -> FastAPI:
 
 def create_hotel_app(provider_dir: Path) -> FastAPI:
     load_dotenv(provider_dir / ".env")
-    data = json.loads((provider_dir / "data.json").read_text(encoding="utf-8"))
+    data = load_catalog(provider_dir)
     if mongo_storage_enabled(data["provider"]["bpp_id"]):
         os.environ["MOCK_PROVIDER_BPP_ID"] = data["provider"]["bpp_id"]
         os.environ["MOCK_PROVIDER_ID"] = data["provider"]["id"]
         store = get_mongo_provider_store()
         store.verify_transactions()
-        # Keep the nested hotel catalog required by the converter; Mongo remains
-        # authoritative for inventory and orders through with_current_inventory.
-        store.load_catalog(data["provider"]["bpp_id"])
         store.ensure_indexes()
     name = data["provider"]["name"]
     delay = float(os.getenv("DELAY_SECONDS", "0.5"))
@@ -489,7 +490,7 @@ def create_hotel_app(provider_dir: Path) -> FastAPI:
 
 def create_experience_app(provider_dir: Path) -> FastAPI:
     load_dotenv(provider_dir / ".env")
-    data = json.loads((provider_dir / "data.json").read_text(encoding="utf-8"))
+    data = load_catalog(provider_dir)
     name = data["provider"]["name"]
     delay = float(os.getenv("DELAY_SECONDS", "0.5"))
     fail_rate = float(os.getenv("FAIL_RATE", "0"))

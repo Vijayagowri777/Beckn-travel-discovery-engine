@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from pymongo import ASCENDING
+from pymongo import ASCENDING, ReplaceOne
 from pymongo.asynchronous.collection import AsyncCollection
 from pymongo.asynchronous.database import AsyncDatabase
 
@@ -39,9 +39,11 @@ class TransportSnapshotRepository:
         transaction_id: str,
         query: dict[str, Any],
         offers: list[dict[str, Any]],
+        journey_id: str | None = None,
     ) -> None:
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=self._ttl_seconds)
+        writes = []
         for offer in offers:
             offer_id = offer.get("id")
             if not isinstance(offer_id, str) or not offer_id.strip():
@@ -53,12 +55,16 @@ class TransportSnapshotRepository:
                 "query": query,
                 "createdAt": now,
                 "expiresAt": expires_at,
+                "journeyId": journey_id,
             }
-            await self._collection.replace_one(
+            writes.append(ReplaceOne(
                 {"transactionId": transaction_id, "offerId": offer_id},
                 document,
                 upsert=True,
-            )
+            ))
+        if writes:
+            # One round trip, however many offers there are.
+            await self._collection.bulk_write(writes, ordered=False)
 
     async def get(
         self,
@@ -83,4 +89,9 @@ class TransportSnapshotRepository:
         query = document.get("query")
         if not isinstance(offer, dict) or not isinstance(query, dict):
             raise SnapshotNotFoundError
-        return {"offer": offer, "query": query, "transaction_id": transaction_id}
+        return {
+            "offer": offer,
+            "query": query,
+            "transaction_id": transaction_id,
+            "journey_id": document.get("journeyId"),
+        }

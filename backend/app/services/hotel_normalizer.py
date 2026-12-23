@@ -78,7 +78,7 @@ def normalize_hotel_callbacks(
                     "checkIn": check_in.isoformat() if check_in else "",
                     "checkOut": check_out.isoformat() if check_out else "",
                     "cancellation": "",
-                    "providerNote": "Nightly room rate; total includes requested rooms and nights.",
+                    "providerNote": "Simulated hotel, price and rooms for this prototype. The total includes the requested rooms and nights.",
                     "_beckn": {
                         "kind": "hotel",
                         "bpp_id": _text(context.get("bpp_id")),

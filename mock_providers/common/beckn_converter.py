@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from common.booking_details import valid_lead_contact, valid_person_genders, valid_person_names
 
 IST = timezone(timedelta(hours=5, minutes=30))
-EXTRA_FIELDS = ["bus_type", "train_number", "class", "flight_number", "cabin"]
+EXTRA_FIELDS = ["bus_type", "train_number", "class", "flight_number", "cabin", "stops"]
 
 
 def parse_search(payload: dict) -> tuple[str, str, date, int]:
@@ -70,6 +70,9 @@ def to_item(service: dict, travel_date: date) -> dict:
     ]
     if details:
         tags.append({"descriptor": {"code": "SERVICE_DETAILS"}, "list": details})
+    if service.get("data_note"):
+        tags.append({"descriptor": {"code": "DATA_SOURCE"},
+                     "list": [{"descriptor": {"code": "NOTE"}, "value": service["data_note"]}]})
     return {
         "id": service["service_id"],
         "descriptor": {"name": service["name"]},

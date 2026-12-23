@@ -131,7 +131,7 @@ export default async function TransportDetailPage({ params, searchParams }: Prop
                 <p className="tag" style={{ margin: 0 }}>{opt.type}</p>
               </div>
               <h1 className="offer-title" style={{ fontFamily: "var(--font-display)", fontWeight: 500, color: "var(--ink)", marginBottom: "0.25rem" }}>
-                {opt.provider}
+                {opt.name || opt.provider}
               </h1>
               <p className="offer-subtitle" style={{ fontFamily: "var(--font-body)", fontWeight: 300, color: "var(--ink-soft)" }}>
                 {opt.departureCity} → {opt.arrivalCity} · {opt.provider}

@@ -2,7 +2,7 @@ from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
-from common.order_store import get_inventory_available
+from common.order_store import read_inventory
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -58,6 +58,27 @@ def inventory_key(kind: str, item_id: str, service_date: date, slot: str = "") -
     return f"{kind}:{item_id}:{service_date.isoformat()}" + (f":{slot}" if slot else "")
 
 
+def _requested_services(services: list[dict[str, Any]], request: dict[str, Any]) -> list[dict[str, Any]]:
+    """Only the services this action is about, so a large catalog stays fast."""
+    if request.get("context", {}).get("action") == "search":
+        from common.beckn_converter import match_services, parse_search
+
+        origin, destination, *_ = parse_search(request)
+        return match_services(services, origin, destination)
+    wanted = {item.get("id") for item in request.get("message", {}).get("order", {}).get("items", [])
+              if isinstance(item, dict)}
+    return [service for service in services if service["service_id"] in wanted]
+
+
+def fare_on(service: dict[str, Any], travel_date: date) -> int | None:
+    """Fare for this many days before departure, or the closest day that has one."""
+    fares = service.get("fare_by_days_left")
+    if not fares:
+        return None
+    days_left = (travel_date - datetime.now(IST).date()).days
+    return fares[min(fares, key=lambda day: (abs(int(day) - days_left), int(day)))]
+
+
 def _hotel_id_room_id(item_id: str) -> tuple[str, str] | None:
     parts = item_id.split(":")
     if len(parts) != 3:
@@ -72,7 +93,10 @@ def with_current_inventory(
     request: dict[str, Any],
 ) -> dict[str, Any]:
     """Overlay durable provider availability for the date/slot in this action."""
-    result = deepcopy(data)
+    if kind == "transport":
+        result = deepcopy({**data, "services": _requested_services(data["services"], request)})
+    else:
+        result = deepcopy(data)
     action = request.get("context", {}).get("action")
     try:
         if action == "search":
@@ -83,12 +107,14 @@ def with_current_inventory(
         return result
 
     if kind == "transport":
-        for service in result.get("services", []):
+        services = {inventory_key(kind, service["service_id"], start): service for service in result["services"]}
+        seats = read_inventory(provider_id, {key: int(s["seats_available"]) for key, s in services.items()})
+        for key, service in services.items():
             service["_initial_seats_available"] = int(service["seats_available"])
-            key = inventory_key(kind, service["service_id"], start)
-            service["seats_available"] = get_inventory_available(
-                provider_id, key, int(service["seats_available"])
-            )
+            service["seats_available"] = seats[key]
+            fare = fare_on(service, start)
+            if fare is not None:
+                service["price"]["amount"] = fare
     elif kind == "hotel":
         intent = request.get("message", {}).get("intent", {})
         fulfillment = intent.get("fulfillment", {})
@@ -120,32 +146,32 @@ def with_current_inventory(
             ),
             "1",
         ))
+        nights = [start + timedelta(days=n) for n in range((end - start).days)] if end else []
+        rooms_asked = []
         for hotel in result.get("hotels", []):
             if destination and hotel.get("city", {}).get("city", "").lower() != destination.lower():
                 continue
             for room in hotel.get("rooms", []):
                 if room.get("availability", 0) < rooms or room.get("capacity", 0) * rooms < guests:
                     continue
-                initial = int(room["availability"])
-                occupied = []
-                if end is not None:
-                    night = start
-                    while night < end:
-                        key = inventory_key(kind, f"{hotel['hotel_id']}:{room['room_id']}", night)
-                        occupied.append(get_inventory_available(provider_id, key, initial))
-                        night += timedelta(days=1)
-                room["availability"] = min(occupied) if occupied else 0
+                rooms_asked.append((room, [
+                    inventory_key(kind, f"{hotel['hotel_id']}:{room['room_id']}", night) for night in nights
+                ]))
+        free = read_inventory(
+            provider_id, {key: int(room["availability"]) for room, keys in rooms_asked for key in keys}
+        )
+        for room, keys in rooms_asked:
+            room["_initial_availability"] = int(room["availability"])
+            room["availability"] = min((free[key] for key in keys), default=0)
     elif kind == "experience":
-        for experience in result.get("experiences", []):
-            key = inventory_key(
-                kind,
-                experience["experience_id"],
-                start,
-                "09:00",
-            )
-            experience["slots_remaining"] = get_inventory_available(
-                provider_id, key, int(experience["slots_remaining"])
-            )
+        experiences = {
+            inventory_key(kind, experience["experience_id"], start, "09:00"): experience
+            for experience in result.get("experiences", [])
+        }
+        slots = read_inventory(provider_id, {key: int(e["slots_remaining"]) for key, e in experiences.items()})
+        for key, experience in experiences.items():
+            experience["_initial_slots"] = int(experience["slots_remaining"])
+            experience["slots_remaining"] = slots[key]
     return result
 
 
@@ -201,7 +227,7 @@ def confirmation_requirements(
             requirements.append((
                 inventory_key(kind, f"{hotel['hotel_id']}:{room['room_id']}", night),
                 quantity,
-                int(room["availability"]),
+                int(room.get("_initial_availability", room["availability"])),
             ))
             night += timedelta(days=1)
         return requirements
@@ -219,7 +245,7 @@ def confirmation_requirements(
     return [(
         inventory_key(kind, experience["experience_id"], service_date, "09:00"),
         quantity,
-        int(experience["slots_remaining"]),
+        int(experience.get("_initial_slots", experience["slots_remaining"])),
     )]
 
 

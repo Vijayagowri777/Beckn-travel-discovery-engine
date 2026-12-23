@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.database import get_db
 from app.repositories.transport_selections import TransportSelectionRepository
+from app.services.price_check import price_changed
 from app.services.selection_session import finish
 from protocol.contracts import ProtocolError, ack, validate_message
 
@@ -144,7 +145,7 @@ async def on_init(request: Request):
         state="INITIALIZED",
         order=order,
         details=attempt.get("initDetails"),
-        price_changed=final_value != selected_value,
+        price_changed=price_changed(attempt, final_price),
         order_expires_at=order_expires_at,
         expected_states=["INIT_REQUESTED", "PENDING_PROVIDER"],
     )

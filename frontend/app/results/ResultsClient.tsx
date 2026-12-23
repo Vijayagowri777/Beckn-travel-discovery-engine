@@ -2,6 +2,7 @@
 
 import { useSearchParams, useRouter } from "next/navigation";
 import { providerDateInIndia } from "@/lib/booking-dates";
+import PriceCheck from "@/components/PriceCheck";
 import Link from "next/link";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { ApiError, fetchSearch } from "@/lib/api";
@@ -35,7 +36,7 @@ function formatDate(iso: string): string {
     ...(dateOnly ? { timeZone: "UTC" } : {}),
   });
 }
-function parsePriceStr(s: string): number { return parseInt(s.replace(/[^\d]/g, ""), 10) || 0; }
+function parsePriceStr(s: string): number { return parseFloat(s.replace(/[^\d.]/g, "")) || 0; }
 function parseMaximumPrice(value: string | null, fallback: number): number {
   if (value === null) return fallback;
   const parsed = Number(value);
@@ -138,6 +139,7 @@ export default function ResultsClient() {
   const [experienceOptions,  setExperienceOptions]  = useState<ExperienceOption[]>([]);
   const [counts,             setCounts]             = useState({ transport: 0, stays: 0, experiences: 0 });
   const [partialResults,   setPartialResults]   = useState(false);
+  const [cachedPricesFrom, setCachedPricesFrom] = useState("");
   const [transactionId,    setTransactionId]    = useState("");
   const [stayTransactionId, setStayTransactionId] = useState("");
   const [experienceTransactionId, setExperienceTransactionId] = useState("");
@@ -197,6 +199,7 @@ export default function ResultsClient() {
         setTransportOptions(data.transport   ?? []);
         setCounts((current) => ({ ...current, transport: data.counts?.transport ?? 0 }));
         setPartialResults(data.partial_results === true);
+        setCachedPricesFrom(data.cached ? data.prices_checked_at : "");
         setTransactionId(data.transaction_id);
       }).catch((error: unknown) => {
         if (controller.signal.aborted || currentRequestId !== requestId.current) return;
@@ -593,6 +596,11 @@ export default function ResultsClient() {
                       Some providers did not respond. Results may be incomplete.
                     </p>
                   )}
+                  {cachedPricesFrom && (
+                    <p style={{ fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.75rem", color: "var(--ink-soft)", marginBottom: "0.75rem" }}>
+                      Prices checked at {new Date(cachedPricesFrom).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}. The provider checks the price again when you choose.
+                    </p>
+                  )}
                   {filteredTransport.length === 0 ? (
                 <EmptyState message={transportOptions.length === 0
                   ? "No transport options found. Try a different route or date."
@@ -604,8 +612,9 @@ export default function ResultsClient() {
                     <article key={opt.id} className="transport-result" style={{ backgroundColor: "var(--white)", padding: "1.25rem 1.5rem", display: "grid", gridTemplateColumns: "1fr auto", alignItems: "center", gap: "1.5rem" }}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", marginBottom: "0.75rem" }}>
-                          <span style={{ fontFamily: "var(--font-body)", fontWeight: 600, fontSize: "0.9rem", color: "var(--ink)" }}>{opt.provider}</span>
+                          <span style={{ fontFamily: "var(--font-body)", fontWeight: 600, fontSize: "0.9rem", color: "var(--ink)" }}>{opt.name || opt.provider}</span>
                           <span className="tag-neutral" style={{ fontSize: "0.6rem" }}>{opt.type}</span>
+                          {opt.description && <span style={{ fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.75rem", color: "var(--ink-soft)" }}>{opt.description}</span>}
                         </div>
                         <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
                           <div>
@@ -613,7 +622,7 @@ export default function ResultsClient() {
                             <p style={{ fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.725rem", color: "var(--ink-muted)" }}>{opt.departureCity}{transportDepartureDate(opt) ? ` · ${formatDate(transportDepartureDate(opt))}` : ""}</p>
                           </div>
                           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: "0.2rem" }}>
-                            <span style={{ fontFamily: "var(--font-mono)", fontSize: "0.7rem", color: "var(--ink-muted)" }}>{opt.duration} · {opt.stops}</span>
+                            <span style={{ fontFamily: "var(--font-mono)", fontSize: "0.7rem", color: "var(--ink-muted)" }}>{[opt.duration, opt.stops].filter(Boolean).join(" · ")}</span>
                             <div style={{ width: "100%", height: "1px", backgroundColor: "var(--border)", position: "relative" }}>
                               <div style={{ position: "absolute", right: 0, top: "-3px", width: "6px", height: "6px", backgroundColor: "var(--ink-soft)" }} />
                             </div>
@@ -623,6 +632,7 @@ export default function ResultsClient() {
                             <p style={{ fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.725rem", color: "var(--ink-muted)" }}>{opt.arrivalCity}{transportArrivalDate(opt) ? ` · ${formatDate(transportArrivalDate(opt))}` : ""}</p>
                           </div>
                         </div>
+                        {opt.providerNote && <span style={{ display: "block", fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.7rem", color: "var(--ink-muted)", marginTop: "0.6rem" }}>{opt.providerNote}</span>}
                       </div>
                       <div className="transport-result-side" style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "0.75rem" }}>
                         <div style={{ textAlign: "right" }}>
@@ -632,9 +642,10 @@ export default function ResultsClient() {
                           <span style={{ display: "block", fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.7rem", color: "var(--ink-muted)", marginTop: "0.2rem" }}>
                             {opt.currency} {opt.unitPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })} per person · {opt.travellerCount} {opt.travellerCount === 1 ? "traveller" : "travellers"}
                           </span>
+                          <PriceCheck confirmed={opt.priceConfirmed} checkedAt={opt.priceCheckedAt} />
                         </div>
                         <Link href={`/results/transport/${encodeURIComponent(opt.id)}?transaction_id=${encodeURIComponent(transactionId)}`}
-                          aria-label={`View ${opt.provider} ${opt.type} option`}
+                          aria-label={`View ${opt.name || opt.provider} ${opt.type} option`}
                           style={{ fontFamily: "var(--font-body)", fontWeight: 500, fontSize: "0.775rem", letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--white)", backgroundColor: "var(--ink)", padding: "0.55rem 1.25rem", textDecoration: "none", whiteSpace: "nowrap" }}>
                           Choose
                         </Link>
@@ -738,10 +749,12 @@ export default function ResultsClient() {
                           <span>{stay.location} · {checkIn || "Check-in date"} – {checkOut || "Check-out date"}</span>
                         </div>
                         <p className="stay-result-amenities">{stay.amenities.join(" · ")}</p>
+                        {stay.providerNote && <span style={{ display: "block", fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.7rem", color: "var(--ink-muted)", marginTop: "0.6rem" }}>{stay.providerNote}</span>}
                       </div>
                       <div className="stay-result-price">
                         <p><strong>{stay.totalPrice}</strong> <span>total</span></p>
                         <small>{stay.pricePerNight} per room per night · {rooms} {rooms === 1 ? "room" : "rooms"} · {stay.nights} nights</small>
+                        <PriceCheck confirmed={stay.priceConfirmed} checkedAt={stay.priceCheckedAt} />
                         <Link href={categoryDetailUrl(
                           `/results/stays/${encodeURIComponent(stay.id)}`,
                           new URLSearchParams(searchParams.toString()),
@@ -845,10 +858,12 @@ export default function ResultsClient() {
                           <span>{formatDate(exp.date)} · {exp.time} · {exp.duration}</span>
                         </div>
                         <p className="experience-result-location">{exp.meetingPoint} · {exp.availability} places available</p>
+                        {exp.providerNote && <span style={{ display: "block", fontFamily: "var(--font-body)", fontWeight: 300, fontSize: "0.7rem", color: "var(--ink-muted)", marginTop: "0.6rem" }}>{exp.providerNote}</span>}
                       </div>
                       <div className="experience-result-price">
                         <p><strong>{exp.totalPrice}</strong> <span>total</span></p>
                         <small>{exp.price} per participant · {participants} {participants === 1 ? "participant" : "participants"}</small>
+                        <PriceCheck confirmed={exp.priceConfirmed} checkedAt={exp.priceCheckedAt} />
                         <Link href={categoryDetailUrl(
                           `/results/experiences/${encodeURIComponent(exp.id)}`,
                           new URLSearchParams(searchParams.toString()),

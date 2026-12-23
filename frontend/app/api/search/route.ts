@@ -20,7 +20,7 @@ export async function GET(request: Request) {
     if (value !== null) query.set(key, value);
   }
 
-  const response = await forwardSearchRequest(query);
+  const response = await forwardSearchRequest(query, request.headers.get("x-journey-id"));
   response.headers.set("Cache-Control", "no-store");
   return response;
 }

@@ -10,6 +10,7 @@ const footerLinks = {
     { label: "About us", href: "/about" },
     { label: "Become a partner", href: "/partners/join" },
     { label: "Careers", href: "/careers" },
+    { label: "Project KPIs", href: "/kpi" },
   ],
   SUPPORT: [
     { label: "Help center", href: "/help" },

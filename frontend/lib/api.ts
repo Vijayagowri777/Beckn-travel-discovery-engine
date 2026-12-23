@@ -1,3 +1,4 @@
+import { journeyId } from "@/lib/journey";
 import type { ExperienceOption, StayOption, TransportOption } from "@/lib/types";
 
 export interface SearchResponse {
@@ -23,6 +24,32 @@ export interface SearchResponse {
   providers_expected: number;
   providers_replied: number;
   partial_results: boolean;
+  cached: boolean;
+  prices_checked_at: string;
+}
+
+export interface JourneyMetrics {
+  days: number;
+  idle_minutes: number;
+  target_percent: number;
+  completion_rate_percent: number | null;
+  target_met: boolean | null;
+  journeys_finished: number;
+  journeys_completed: number;
+  journeys_in_progress: number;
+  steps: Array<{
+    step: "search" | "view_results" | "select" | "init" | "confirm";
+    journeys: number;
+    percent: number | null;
+  }>;
+  search: {
+    target_ms: number;
+    searches: number;
+    failed: number;
+    from_cache: number;
+    p95_ms: number | null;
+    under_target_percent: number | null;
+  };
 }
 
 export function refreshCategoryBookingStatus(
@@ -254,7 +281,14 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function fetchSearch(params: URLSearchParams, signal?: AbortSignal): Promise<SearchResponse> {
-  return requestJson<SearchResponse>(`/api/search?${params.toString()}`, { signal });
+  return requestJson<SearchResponse>(`/api/search?${params.toString()}`, {
+    signal,
+    headers: { "X-Journey-Id": journeyId() },
+  });
+}
+
+export function fetchJourneyMetrics(): Promise<JourneyMetrics> {
+  return requestJson<JourneyMetrics>("/api/metrics/journeys");
 }
 
 export function fetchTrips(): Promise<UserTrip[]> {
@@ -413,6 +447,7 @@ export interface CategorySelectionResponse {
   };
   init_state?: string;
   price_changed?: boolean;
+  search_total?: { currency?: string; value?: string } | null;
   customer_details?: {
     travellers?: Array<{ name: string; gender?: TravellerGender | null }>;
     people?: Array<{ name: string; gender?: TravellerGender | null; age?: number | null }>;

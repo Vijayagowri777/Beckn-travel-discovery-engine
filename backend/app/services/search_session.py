@@ -1,5 +1,6 @@
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from protocol.contracts import ProtocolError, validate_message
 
@@ -9,9 +10,15 @@ class SearchSession:
     started_at: float = field(default_factory=time.monotonic)
     responses: list[dict] = field(default_factory=list)
     expected_provider_ids: set[str] = field(default_factory=set)
+    # The search can answer once these have replied; normally all expected providers.
+    awaited_provider_ids: set[str] = field(default_factory=set)
     request_context: dict | None = None
     received_ids: set[tuple[str, str]] = field(default_factory=set)
     complete: asyncio.Event = field(default_factory=asyncio.Event)
+    # Called with each accepted reply. Such a session keeps accepting replies after
+    # the search has answered, so a slow provider is still useful to the next search.
+    on_reply: Callable[[dict, float], None] | None = None
+    closed_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -24,14 +31,36 @@ class ProviderSummary:
         return self.expected > self.responded
 
 
+LATE_REPLY_SECONDS = 30
 _sessions: dict[str, SearchSession] = {}
 
 
-def start_session(transaction_id: str, request_context: dict | None = None) -> None:
-    _sessions[transaction_id] = SearchSession(request_context=dict(request_context) if request_context else None)
+def start_session(
+    transaction_id: str,
+    request_context: dict | None = None,
+    on_reply: Callable[[dict, float], None] | None = None,
+) -> None:
+    _drop_expired_sessions()
+    _sessions[transaction_id] = SearchSession(
+        request_context=dict(request_context) if request_context else None,
+        on_reply=on_reply,
+    )
 
 
-def set_expected_provider_ids(transaction_id: str, provider_ids: list[str]) -> None:
+def _drop_expired_sessions() -> None:
+    oldest = time.monotonic() - LATE_REPLY_SECONDS
+    for transaction_id in [
+        key for key, session in _sessions.items()
+        if session.closed_at is not None and session.closed_at < oldest
+    ]:
+        del _sessions[transaction_id]
+
+
+def set_expected_provider_ids(
+    transaction_id: str,
+    provider_ids: list[str],
+    awaited_ids: list[str] | None = None,
+) -> None:
     session = _sessions.get(transaction_id)
     if session is not None:
         session.expected_provider_ids.update(
@@ -39,8 +68,15 @@ def set_expected_provider_ids(transaction_id: str, provider_ids: list[str]) -> N
             for provider_id in provider_ids
             if isinstance(provider_id, str) and provider_id.strip()
         )
-        if session.expected_provider_ids and session.expected_provider_ids <= distinct_response_provider_ids(session.responses):
-            session.complete.set()
+        session.awaited_provider_ids = (
+            set(session.expected_provider_ids) if awaited_ids is None else set(awaited_ids)
+        )
+        _complete_if_answered(session)
+
+
+def _complete_if_answered(session: SearchSession) -> None:
+    if session.expected_provider_ids and session.awaited_provider_ids <= distinct_response_provider_ids(session.responses):
+        session.complete.set()
 
 
 def expected_provider_ids(transaction_id: str) -> set[str]:
@@ -72,13 +108,20 @@ def add_response(transaction_id: str, payload: dict) -> bool:
         if identity in session.received_ids:
             return False
         session.received_ids.add(identity)
+    if session.on_reply is not None:
+        session.on_reply(payload, time.monotonic() - session.started_at)
+    if session.closed_at is not None:
+        return True
     session.responses.append(payload)
-    if session.expected_provider_ids and session.expected_provider_ids <= distinct_response_provider_ids(session.responses):
-        session.complete.set()
+    _complete_if_answered(session)
     return True
 
 
 def end_session(transaction_id: str) -> list[dict]:
+    session = _sessions.get(transaction_id)
+    if session is not None and session.on_reply is not None:
+        session.closed_at = time.monotonic()
+        return session.responses
     session = _sessions.pop(transaction_id, None)
     return session.responses if session else []
 

@@ -16,8 +16,10 @@ class FakeCollection:
     async def create_index(self, *_args, **_kwargs):
         return "index"
 
-    async def replace_one(self, lookup, document, upsert):
-        self.documents[(lookup["transactionId"], lookup["offerId"])] = document
+    async def bulk_write(self, writes, ordered):
+        for write in writes:
+            document = write._doc
+            self.documents[(document["transactionId"], document["offerId"])] = document
 
     async def find_one(self, lookup):
         return self.documents.get((lookup["transactionId"], lookup["offerId"]))

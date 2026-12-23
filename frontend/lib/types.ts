@@ -5,6 +5,8 @@
 
 export interface TransportOption {
   id: string;
+  /** Flight, train or bus name. Missing on itineraries saved before it was added. */
+  name?: string;
   provider: string;
   type: string;
   departure: string;
@@ -25,6 +27,9 @@ export interface TransportOption {
   amenities: string[];
   cancellation: string;
   providerNote: string;
+  /** Set when results come from the offer index. */
+  priceCheckedAt?: string;
+  priceConfirmed?: boolean;
   _beckn?: {
     fulfillment?: {
       start?: { time?: { timestamp?: string; range?: { start?: string } } };
@@ -50,6 +55,9 @@ export interface StayOption {
   checkOut: string;
   cancellation: string;
   providerNote: string;
+  /** Set when results come from the offer index. */
+  priceCheckedAt?: string;
+  priceConfirmed?: boolean;
 }
 
 export interface ExperienceOption {
@@ -73,4 +81,7 @@ export interface ExperienceOption {
   meetingPoint: string;
   cancellation: string;
   providerNote: string;
+  /** Set when results come from the offer index. */
+  priceCheckedAt?: string;
+  priceConfirmed?: boolean;
 }

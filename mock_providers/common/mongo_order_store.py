@@ -283,15 +283,9 @@ class MongoProviderStore:
             raise MongoStorageConfigurationError("BusProvider catalog has no services.")
         return {"provider": provider, "services": services}
 
-    def get_inventory_available(
-        self,
-        provider_id: str,
-        resource_key: str,
-        initial_capacity: int,
-    ) -> int:
+    def _ensure_inventory(self, provider_id: str, resource_key: str, initial_capacity: int) -> None:
+        """Create a seat record at full capacity unless there is one already."""
         service_id, service_date = _parse_inventory_key(resource_key)
-        if not isinstance(initial_capacity, int) or isinstance(initial_capacity, bool) or initial_capacity < 0:
-            raise ValueError("Initial inventory capacity must be a non-negative integer.")
         self.inventory.update_one(
             {"_id": resource_key},
             {
@@ -305,6 +299,17 @@ class MongoProviderStore:
             },
             upsert=True,
         )
+
+    def get_inventory_available(
+        self,
+        provider_id: str,
+        resource_key: str,
+        initial_capacity: int,
+    ) -> int:
+        service_id, service_date = _parse_inventory_key(resource_key)
+        if not isinstance(initial_capacity, int) or isinstance(initial_capacity, bool) or initial_capacity < 0:
+            raise ValueError("Initial inventory capacity must be a non-negative integer.")
+        self._ensure_inventory(provider_id, resource_key, initial_capacity)
         record = self.inventory.find_one({"_id": resource_key, "providerBppId": provider_id})
         if record is None:
             raise MongoStorageConfigurationError("Provider inventory identity does not match.")
@@ -323,6 +328,19 @@ class MongoProviderStore:
         ):
             raise MongoStorageConfigurationError("Provider inventory balance is invalid.")
         return available
+
+    def read_inventory(self, provider_id: str, capacities: dict[str, int]) -> dict[str, int]:
+        """Same checks as get_inventory_available, for many resources in one query and without writing."""
+        result = dict(capacities)
+        for record in self.inventory.find({"_id": {"$in": list(capacities)}}):
+            key, capacity = record["_id"], capacities[record["_id"]]
+            available = record.get("available")
+            if record.get("providerBppId") != provider_id or record.get("initialCapacity") != capacity:
+                raise MongoStorageConfigurationError("Provider inventory capacity or identity conflicts with the catalog.")
+            if not isinstance(available, int) or isinstance(available, bool) or not 0 <= available <= capacity:
+                raise MongoStorageConfigurationError("Provider inventory balance is invalid.")
+            result[key] = available
+        return result
 
     def save_initialized_order(
         self,
@@ -407,6 +425,10 @@ class MongoProviderStore:
         if not self._transactions_verified:
             self.verify_transactions()
         request_hash = _json_hash(order)
+        # Searches no longer create seat records, so make sure the ones being booked exist.
+        _validate_requirements(requirements)
+        for resource_key, _, initial_capacity in requirements:
+            self._ensure_inventory(provider_id, resource_key, initial_capacity)
         try:
             def operation(session):
                 existing_action = self._find_action(

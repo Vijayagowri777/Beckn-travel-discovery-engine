@@ -8,6 +8,8 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.repositories.transport_selections import TransportSelectionRepository
 from app.services.booking_validation import validate_confirmed_order
+from app.services.discovery import discovery_index
+from app.services.search_cache import search_cache
 from app.services.selection_session import finish
 from protocol.contracts import ProtocolError, ack, validate_message
 
@@ -91,6 +93,8 @@ async def on_confirm(request: Request):
             finish(context["transaction_id"], context["message_id"], payload)
             return ack()
         return JSONResponse(ack("Confirmation callback already processed"), status_code=400)
+    search_cache.clear()  # availability changed
+    discovery_index.mark_changed(context["bpp_id"])
     finish(context["transaction_id"], context["message_id"], payload)
     logger.info(
         "on_confirm persisted state=CONFIRMED transaction_id=%s message_id=%s selection_id=%s",

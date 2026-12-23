@@ -27,7 +27,11 @@ async function transpileTypeScriptModule(path, replacements = []) {
 }
 
 async function loadTypeScriptModule(path, replacements = []) {
-  return import(await transpileTypeScriptModule(path, replacements));
+  const journey = await transpileTypeScriptModule(resolve(frontendRoot, "lib/journey.ts"));
+  return import(await transpileTypeScriptModule(path, [
+    ...replacements,
+    ['"@/lib/journey"', JSON.stringify(journey)],
+  ]));
 }
 
 async function loadRoute(path) {

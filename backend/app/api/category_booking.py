@@ -26,6 +26,7 @@ from app.services.booking_cancellation import CANCELLATION_POLICY, cancel_confir
 from app.services.category_order_builder import build_category_init, build_category_select
 from app.services.confirmation import confirm_initialized_order
 from app.services.booking_status import refresh_booking_status
+from app.services.price_check import search_total
 from app.services.selection_session import discard, start
 from protocol.contracts import ProtocolError, require_ack, validate_message
 from protocol.signing import signed_post
@@ -51,6 +52,7 @@ def _selection_response(attempt: dict[str, Any]) -> dict[str, Any]:
         "quote_expires_at": attempt.get("quoteExpiresAt"),
         "init_state": attempt.get("initState"),
         "price_changed": attempt.get("priceChanged", False),
+        "search_total": search_total(attempt),
         "order": attempt.get("providerOrder"),
         "customer_details": attempt.get("initDetails"),
         "booking_display": attempt.get("bookingDisplay", {}),
@@ -146,6 +148,7 @@ async def select_category_offer(
         kind=category,
         criteria=criteria,
         display={key: value for key, value in snapshot["offer"].items() if key != "_beckn"},
+        journey_id=snapshot.get("journey_id"),
     )
     if attempt["state"] == "SELECTED":
         return _selection_response(attempt)

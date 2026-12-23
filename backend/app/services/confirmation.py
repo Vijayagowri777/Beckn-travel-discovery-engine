@@ -16,6 +16,7 @@ from app.repositories.transport_selections import TransportSelectionRepository
 from app.schemas.confirmations import ConfirmRequest
 from app.services.booking_cancellation import CANCELLATION_POLICY
 from app.services.confirm_order_builder import build_confirm
+from app.services.price_check import search_total
 from app.services.selection_session import discard, start
 from protocol.contracts import ProtocolError, require_ack, validate_message
 from protocol.signing import signed_post
@@ -32,6 +33,7 @@ def _selection_response(attempt: dict[str, Any]) -> dict[str, Any]:
         "quote_expires_at": attempt.get("quoteExpiresAt"),
         "init_state": attempt.get("initState"),
         "price_changed": attempt.get("priceChanged", False),
+        "search_total": search_total(attempt),
         "order": attempt.get("providerOrder"),
         "confirm_state": attempt.get("confirmState"),
         "accepted_quote": attempt.get("acceptedQuote"),

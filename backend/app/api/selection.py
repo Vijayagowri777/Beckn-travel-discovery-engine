@@ -21,6 +21,7 @@ from app.services.beckn_order_builder import build_transport_init, build_transpo
 from app.services.booking_cancellation import CANCELLATION_POLICY, cancel_confirmed_order
 from app.services.confirmation import confirm_initialized_order
 from app.services.booking_status import refresh_booking_status
+from app.services.price_check import price_changed as has_price_changed, search_total
 from app.services.selection_session import discard, finish, start
 from protocol.contracts import ProtocolError, prepare_order_validation, require_ack, validate_message
 from protocol.signing import signed_post
@@ -43,6 +44,7 @@ def _selection_response(attempt: dict) -> dict:
         "quote_expires_at": attempt.get("quoteExpiresAt"),
         "init_state": attempt.get("initState"),
         "price_changed": attempt.get("priceChanged", False),
+        "search_total": search_total(attempt),
         "order": attempt.get("providerOrder"),
         "customer_details": attempt.get("initDetails"),
         "booking_display": attempt.get("bookingDisplay", {}),
@@ -110,6 +112,7 @@ async def select_transport(
         message_id=message_id,
         criteria=snapshot.get("query", {}),
         display={key: value for key, value in snapshot["offer"].items() if key != "_beckn"},
+        journey_id=snapshot.get("journey_id"),
     )
     if attempt["state"] == "SELECTED":
         return _selection_response(attempt)
@@ -324,8 +327,7 @@ async def init_transport(
     if not callback_items or callback_items[0].get("id") != attempt["item"]["id"] or callback_quantity != quantity:
         raise HTTPException(status_code=502, detail="Provider callback did not match the selected item or quantity.")
     callback_price = order.get("quote", {}).get("price", {}) if isinstance(order.get("quote"), dict) else {}
-    selected_price = attempt["quote"].get("price", {}) if isinstance(attempt.get("quote"), dict) else {}
-    price_changed = callback_price != selected_price
+    price_changed = has_price_changed(attempt, callback_price)
     await repository.update_init(
         selection_id=selection_id,
         user_id=user["_id"],

@@ -1,5 +1,8 @@
 # Provider Mongo storage preparation
 
+> The running providers now read their offers from `catalog.json`. They no longer read the `providers` and
+> `services` collections described below. Bookings and remaining seats still live in MongoDB.
+
 MongoDB is now the active store for all five providers when launched by
 `start-dev.ps1`. The Mongo adapter is selected through provider-specific
 selectors such as `MOCK_BUS_STORAGE_BACKEND=mongodb`,

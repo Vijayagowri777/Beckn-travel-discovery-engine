@@ -85,6 +85,7 @@ class TransportSelectionRepository:
         kind: str = "transport",
         criteria: dict[str, Any] | None = None,
         display: dict[str, Any] | None = None,
+        journey_id: str | None = None,
     ) -> dict[str, Any]:
         existing = await self._collection.find_one({"userId": user_id, "businessKey": business_key})
         if existing:
@@ -97,6 +98,7 @@ class TransportSelectionRepository:
             "businessKey": business_key,
             "kind": kind,
             "transactionId": transaction_id,
+            "journeyId": journey_id,
             "messageId": message_id,
             "provider": snapshot["provider"],
             "item": snapshot["item"],

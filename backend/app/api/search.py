@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 import logging
 import time
@@ -11,7 +12,9 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.repositories.transport_snapshots import TransportSnapshotRepository
 from app.schemas.search import SearchQuery
-from app.services.beckn_builder import build_experience_search, build_hotel_search, build_transport_search
+from app.services import discovery
+from app.services.journeys import JOURNEY_HEADER, parse_journey_id, record_search
+from app.services.search_cache import SearchResult, search_cache, search_cache_key
 from app.services.search_session import (
     collect,
     end_session,
@@ -21,9 +24,6 @@ from app.services.search_session import (
     summarize_providers,
     valid_callbacks,
 )
-from app.services.hotel_normalizer import normalize_hotel_callbacks
-from app.services.experience_normalizer import normalize_experience_callbacks
-from app.services.transport_normalizer import normalize_transport_callbacks
 from protocol.contracts import ProtocolError, validate_message, require_ack
 from protocol.signing import signed_post
 import json
@@ -74,29 +74,63 @@ async def search(
             ],
         )
 
+    started_at = time.monotonic()
+    journey_id = parse_journey_id(request.headers.get(JOURNEY_HEADER))
+    # A cached search still gets its own transaction ID, so bookings never share one.
     transaction_id = str(uuid.uuid4())
+    key = search_cache_key(query)
+    generation = search_cache.generation
+    # The offer index replaces the short-lived result cache when it is on.
+    result = None if discovery.index_enabled() else search_cache.get(key)
+    cached = result is not None
+    succeeded = False
+    try:
+        if result is None:
+            if discovery.index_enabled():
+                discovery.discovery_index.touch(key, query)
+            if discovery.index_enabled() and discovery.has_index(query):
+                result = await discovery.search_index(request.app, query, transaction_id)
+            else:
+                result = await _search_providers(request, query, transaction_id, started_at)
+                if not discovery.index_enabled():
+                    search_cache.put(key, result, generation)
+        response = await _save_and_build_response(query, transaction_id, result, cached, journey_id)
+        succeeded = True
+        return response
+    finally:
+        record_search(
+            journey_id,
+            tab=query.tab,
+            latency_ms=(time.monotonic() - started_at) * 1000,
+            offers=len(result.transport) + len(result.stays) + len(result.experiences) if succeeded else 0,
+            cached=cached,
+            succeeded=succeeded,
+        )
+
+
+async def _search_providers(
+    request: Request,
+    query: SearchQuery,
+    transaction_id: str,
+    started_at: float,
+) -> SearchResult:
     is_hotel = query.tab == "stays"
     is_experience = query.tab == "experiences"
-    started_at = time.monotonic()
     logger.info("search start transaction_id=%s", transaction_id)
-    messages = []
-
-    messages.append(
-        build_hotel_search(query, transaction_id)
-        if is_hotel
-        else build_experience_search(query, transaction_id)
-        if is_experience
-        else build_transport_search(query, transaction_id)
-    )
+    messages = [discovery.build_search(query, transaction_id)]
+    feed = discovery.IndexFeed(query) if discovery.index_enabled() else None
 
     for message in messages:
         validate_message(message, "search")
-    start_session(transaction_id, messages[0]["context"] if messages else None)
+    start_session(transaction_id, messages[0]["context"], on_reply=feed)
     try:
         for message in messages:
-            response = await signed_post(
-                request.app.state.http_client, f"{settings.gateway_url}/search", message,
-                request.app.state.beckn_identity,
+            response = await asyncio.wait_for(
+                signed_post(
+                    request.app.state.http_client, f"{settings.gateway_url}/search", message,
+                    request.app.state.beckn_identity,
+                ),
+                max(0, settings.search_window_seconds - (time.monotonic() - started_at)),
             )
             logger.info(
                 "gateway ACK transaction_id=%s status=%s body=%s elapsed_ms=%.1f",
@@ -113,6 +147,12 @@ async def search(
             for subscriber in gateway_provider_ids:
                 request.app.state.beckn_identity.address(subscriber)
             set_expected_provider_ids(transaction_id, gateway_provider_ids)
+            if feed is not None:
+                discovery.learn_providers(query.tab, gateway_provider_ids)
+                feed.expect(gateway_provider_ids)
+    except asyncio.TimeoutError as error:
+        end_session(transaction_id)
+        raise HTTPException(status_code=504, detail="The search network did not respond in time. Please retry.") from error
     except (ProtocolError, ValueError) as error:
         end_session(transaction_id)
         raise HTTPException(status_code=502, detail="Gateway returned an invalid or rejected protocol response.") from error
@@ -122,7 +162,7 @@ async def search(
         raise HTTPException(status_code=502, detail="Gateway is not reachable.")
 
     expected_ids = expected_provider_ids(transaction_id)
-    responses = await collect(transaction_id, settings.search_timeout_seconds)
+    responses = await collect(transaction_id, settings.search_window_seconds)
     valid_responses = valid_callbacks(responses, expected_ids)
     logger.info(
         "search session removed transaction_id=%s callbacks=%s elapsed_ms=%.1f",
@@ -135,22 +175,25 @@ async def search(
             status_code=504,
             detail="Search providers did not respond in time. Please retry.",
         )
-    transport = [] if is_hotel or is_experience else normalize_transport_callbacks(
-        valid_responses, query.travellers, expected_ids,
+    offers = discovery.normalize(query, valid_responses, expected_ids)
+    provider_summary = summarize_providers(expected_ids, valid_responses)
+    return SearchResult(
+        transport=offers if query.tab == "travel" else [],
+        stays=offers if is_hotel else [],
+        experiences=offers if is_experience else [],
+        providers_expected=provider_summary.expected,
+        providers_replied=provider_summary.responded,
+        partial=provider_summary.partial,
     )
-    stays = normalize_hotel_callbacks(
-        valid_responses,
-        query.check_in,
-        query.check_out,
-        query.rooms,
-        expected_ids,
-    ) if is_hotel else []
-    experiences = normalize_experience_callbacks(
-        valid_responses,
-        query.experience_date,
-        query.participants or query.travellers,
-        expected_ids,
-    ) if is_experience else []
+
+
+async def _save_and_build_response(
+    query: SearchQuery,
+    transaction_id: str,
+    result: SearchResult,
+    cached: bool,
+    journey_id: str | None,
+) -> dict:
     query_context = {
         "from": query.origin,
         "to": query.destination,
@@ -170,31 +213,22 @@ async def search(
         if (query.experience_date or query.date) else "",
         "participants": query.participants or query.travellers,
     }
+    if query.tab == "stays":
+        snapshot_query, offers = hotel_query, result.stays
+    elif query.tab == "experiences":
+        snapshot_query, offers = experience_query, result.experiences
+    else:
+        snapshot_query, offers = query_context, result.transport
     try:
         await TransportSnapshotRepository(
             get_db(),
             settings.transport_snapshot_ttl_seconds,
         ).save_many(
             transaction_id=transaction_id,
-            query=query_context,
-            offers=transport,
+            query=snapshot_query,
+            offers=offers,
+            journey_id=journey_id,
         )
-        if is_hotel:
-            await TransportSnapshotRepository(
-                get_db(), settings.transport_snapshot_ttl_seconds
-            ).save_many(
-                transaction_id=transaction_id,
-                query=hotel_query,
-                offers=stays,
-            )
-        if is_experience:
-            await TransportSnapshotRepository(
-                get_db(), settings.transport_snapshot_ttl_seconds
-            ).save_many(
-                transaction_id=transaction_id,
-                query=experience_query,
-                offers=experiences,
-            )
     except PyMongoError as error:
         logger.exception(
             "transport snapshot persistence failed transaction_id=%s",
@@ -204,20 +238,20 @@ async def search(
             status_code=503,
             detail="Search results could not be saved. Please retry.",
         ) from error
-    provider_summary = summarize_providers(expected_ids, valid_responses)
-
     return {
         "query": query_context,
         "counts": {
-            "transport": len(transport),
-            "stays": len(stays),
-            "experiences": len(experiences),
+            "transport": len(result.transport),
+            "stays": len(result.stays),
+            "experiences": len(result.experiences),
         },
-        "transport": transport,
-        "stays": stays,
-        "experiences": experiences,
+        "transport": result.transport,
+        "stays": result.stays,
+        "experiences": result.experiences,
         "transaction_id": transaction_id,
-        "providers_expected": provider_summary.expected,
-        "providers_replied": provider_summary.responded,
-        "partial_results": provider_summary.partial,
+        "providers_expected": result.providers_expected,
+        "providers_replied": result.providers_replied,
+        "partial_results": result.partial,
+        "cached": cached,
+        "prices_checked_at": result.prices_checked_at.isoformat(),
     }

@@ -55,10 +55,14 @@ export async function forwardAuthGet(request: Request, path: string): Promise<Re
   }
 }
 
-export async function forwardSearchRequest(query: URLSearchParams): Promise<Response> {
+export async function forwardSearchRequest(
+  query: URLSearchParams,
+  journeyId: string | null,
+): Promise<Response> {
   try {
     const response = await fetch(`${backendUrl}/api/search?${query.toString()}`, {
       method: "GET",
+      headers: journeyId ? { "X-Journey-Id": journeyId } : undefined,
       cache: "no-store",
       signal: AbortSignal.timeout(10_000),
     });

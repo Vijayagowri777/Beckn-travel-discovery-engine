@@ -64,7 +64,7 @@ function Start-Terminal([string]$Title, [string]$WorkingDirectory, [string]$Comm
 
 function Read-RequiredDotEnvValue([string]$Path, [string]$Name, [string]$ProviderName) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Required $ProviderName environment file was not found at $Path."
+        throw "Required $ProviderName environment file was not found at $Path. Run setup.cmd first."
     }
     foreach ($line in Get-Content -LiteralPath $Path) {
         if ($line -match "^\s*$Name\s*=\s*(.*)\s*$") {
@@ -84,7 +84,7 @@ function Read-RequiredDotEnvValue([string]$Path, [string]$Name, [string]$Provide
 }
 
 function Wait-ForService([string]$Name, [int]$Port, [string]$Uri) {
-    $deadline = (Get-Date).AddSeconds(20)
+    $deadline = (Get-Date).AddSeconds(90)
     do {
         Start-Sleep -Milliseconds 500
         try {
@@ -103,7 +103,7 @@ function Wait-ForService([string]$Name, [int]$Port, [string]$Uri) {
 }
 
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-    throw "Backend virtual environment Python was not found at $python."
+    throw "Backend virtual environment Python was not found at $python. Run setup.cmd first."
 }
 if (-not (Test-Path -LiteralPath $uvicorn -PathType Leaf)) {
     throw "Backend Uvicorn executable was not found at $uvicorn."
@@ -128,6 +128,20 @@ foreach ($entry in $ports.GetEnumerator()) {
     if ($owner) {
         Show-PortConflict $entry.Key $entry.Value $owner
         exit 1
+    }
+}
+
+# setup.cmd points the settings at the project's own MongoDB, which runs only while the app does.
+if ($providerMongoUrl -like "mongodb://127.0.0.1:27018/*") {
+    $localMongo = Join-Path $root "scripts\local_mongo.py"
+    if (-not (Get-PortOwner 27018)) {
+        Write-Step "Launching MongoDB..."
+        Start-Terminal "TDE MongoDB :27018" $root "& '$python' '$localMongo'"
+    }
+    if (-not $DryRun) {
+        & $python $localMongo --wait
+        if ($LASTEXITCODE -ne 0) { throw "MongoDB did not start. Its window shows the reason." }
+        Write-Step "MongoDB is ready on 127.0.0.1:27018."
     }
 }
 
