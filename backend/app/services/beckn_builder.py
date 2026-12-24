@@ -53,17 +53,11 @@ def build_hotel_search(query: SearchQuery, transaction_id: str) -> dict:
             "intent": {
                 "fulfillment": {
                     "type": "STAY",
-                    "location": {"descriptor": {"name": query.destination}},
-                    "start": {
-                        "time": {
-                            "range": {"start": f"{query.check_in}T00:00:00+05:30"},
-                        },
-                    },
-                    "end": {
-                        "time": {
-                            "range": {"end": f"{query.check_out}T00:00:00+05:30"},
-                        },
-                    },
+                    "stops": [
+                        {"type": kind, "location": {"descriptor": {"name": query.destination}},
+                         "time": {"timestamp": f"{day}T00:00:00+05:30"}}
+                        for kind, day in (("START", query.check_in), ("END", query.check_out))
+                    ],
                 },
                 "tags": [
                     {
@@ -89,15 +83,14 @@ def build_experience_search(query: SearchQuery, transaction_id: str) -> dict:
             "intent": {
                 "fulfillment": {
                     "type": "EXPERIENCE",
-                    "location": {"descriptor": {"name": query.destination}},
-                    "start": {
-                        "time": {
-                            "range": {
-                                "start": f"{experience_date}T00:00:00+05:30",
-                                "end": f"{experience_date}T23:59:59+05:30",
-                            },
-                        },
-                    },
+                    "stops": [{
+                        "type": "START",
+                        "location": {"descriptor": {"name": query.destination}},
+                        "time": {"range": {
+                            "start": f"{experience_date}T00:00:00+05:30",
+                            "end": f"{experience_date}T23:59:59+05:30",
+                        }},
+                    }],
                 },
                 "tags": [{
                     "descriptor": {"code": "NUM_PARTICIPANTS"},

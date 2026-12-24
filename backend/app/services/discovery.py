@@ -75,6 +75,7 @@ class IndexFeed:
     def __call__(self, reply: dict, elapsed: float) -> None:
         provider = reply["context"]["bpp_id"]
         self.replied.add(provider)
+        learn_replier(self.query.tab, provider)
         discovery_index.record_timing(provider, elapsed, settings.probe_window_seconds)
         if "error" in reply:
             return
@@ -97,6 +98,24 @@ def learn_providers(tab: str, providers: list[str]) -> None:
     _providers_by_tab[tab] = list(providers)
 
 
+def learn_replier(tab: str, provider: str) -> None:
+    """A standard gateway does not say whom it asked, so remember who answers."""
+    known = _providers_by_tab.setdefault(tab, [])
+    if provider not in known:
+        known.append(provider)
+
+
+def expected_providers(response: httpx.Response) -> list[str] | None:
+    """The providers our own gateway asked, or None from any other Beckn gateway."""
+    header = response.headers.get("X-TDE-Expected-Providers")
+    if header is None:
+        return None
+    providers = json.loads(header)
+    if not isinstance(providers, list) or not providers:
+        raise ProtocolError("Gateway selected no providers")
+    return providers
+
+
 def has_index(query: SearchQuery) -> bool:
     return bool(_providers_by_tab.get(query.tab) and discovery_index.entries(search_cache_key(query)))
 
@@ -110,12 +129,14 @@ async def search_index(app, query: SearchQuery, transaction_id: str) -> SearchRe
         if settings.discovery_mode == "hybrid" else []
     )
     started = time.monotonic()
+    asked: frozenset[str] = frozenset()
     if chosen:
-        await _probe(app, query, transaction_id, chosen)
-    return _build_result(query, providers, started)
+        asked = await _probe(app, query, transaction_id, chosen)
+    return _build_result(query, providers, started, asked)
 
 
-async def _probe(app, query: SearchQuery, transaction_id: str, providers: list[str]) -> None:
+async def _probe(app, query: SearchQuery, transaction_id: str, providers: list[str]) -> frozenset[str]:
+    """Ask these providers again; returns those that replied in time."""
     message = build_search(query, transaction_id)
     validate_message(message, "search")
     feed = IndexFeed(query)
@@ -135,9 +156,12 @@ async def _probe(app, query: SearchQuery, transaction_id: str, providers: list[s
         await collect(transaction_id, settings.probe_window_seconds)
     finally:
         asks.add_done_callback(lambda task: task.cancelled() or task.exception())
+    return frozenset(feed.replied)
 
 
-def _build_result(query: SearchQuery, providers: list[str], started: float) -> SearchResult:
+def _build_result(
+    query: SearchQuery, providers: list[str], started: float, asked: frozenset[str],
+) -> SearchResult:
     now, wall = time.monotonic(), datetime.now(timezone.utc)
     entries = discovery_index.entries(search_cache_key(query))
     offers = []
@@ -158,6 +182,7 @@ def _build_result(query: SearchQuery, providers: list[str], started: float) -> S
         providers_expected=len(providers),
         providers_replied=replied,
         partial=replied < len(providers),
+        asked=asked,
         prices_checked_at=wall - timedelta(seconds=max(ages, default=0)),
     )
 
@@ -173,8 +198,8 @@ async def refresh(app, query: SearchQuery) -> None:
             app.state.http_client, f"{settings.gateway_url}/search", message, app.state.beckn_identity,
         )
         require_ack(response)
-        providers = json.loads(response.headers.get("X-TDE-Expected-Providers", "[]"))
-        if providers:
+        providers = expected_providers(response)
+        if providers is not None:
             learn_providers(query.tab, providers)
             set_expected_provider_ids(transaction_id, providers)
             feed.expect(providers)

@@ -1,4 +1,5 @@
 import type { HydratedTripBooking, UserTrip } from "./api";
+import { stopTimestamp, type BecknFulfillment } from "./beckn-order";
 import { formatProviderDateTime, providerDateInIndia } from "./booking-dates";
 
 export interface TimelineItem {
@@ -28,10 +29,7 @@ const record = (value: unknown): Record<string, unknown> =>
 function providerTimestamp(booking: HydratedTripBooking | null, edge: "start" | "end"): string {
   const order = record(booking?.order);
   const fulfillments = Array.isArray(order.fulfillments) ? order.fulfillments : [];
-  const fulfillment = record(fulfillments[0]);
-  const point = record(fulfillment[edge]);
-  const time = record(point.time);
-  const timestamp = text(time.timestamp);
+  const timestamp = stopTimestamp(record(fulfillments[0]) as BecknFulfillment, edge);
   return timestamp && /(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp) && Number.isFinite(Date.parse(timestamp))
     ? timestamp
     : "";

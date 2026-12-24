@@ -25,6 +25,42 @@ The BAP and solicited `on_search` callback retain the same `transaction_id`
 and `message_id` for one request/callback cycle. A new `message_id` is used
 only for a new interaction, including an unsolicited callback.
 
+## Messages on the wire
+
+Only fields that Core v1.1.0 defines are sent. The official schema accepts
+unknown fields, so `backend/tests/test_core_fields.py` compares every message
+of a booking, for all five providers, with the schema field by field.
+
+- Core has no `order.state`. An initialized order has `type: DRAFT`. A
+  confirmed order has `type: DEFAULT` and `status: ACTIVE`, and a cancelled one
+  has `status: CANCELLED`.
+- Places, dates and times are in the `START` and `END` entries of
+  `fulfillment.stops`, for transport, stays and experiences.
+- Items refer to categories and fulfillments with `category_ids` and
+  `fulfillment_ids`.
+- Orders saved by earlier versions with `state`, `start` and `end` can still be
+  read, refreshed and cancelled (`protocol/orders.py`).
+
+Callbacks are received at `{bap_uri}/on_search`, `{bap_uri}/on_select` and so
+on, as Core requires. The earlier `/api/on_*` addresses still work.
+
+Search works with any Beckn gateway. The mock gateway also names the providers
+it asked in an `X-TDE-Expected-Providers` response header, which lets the BAP
+stop waiting as soon as all of them have replied. Without the header, the BAP
+collects callbacks until the search window closes.
+
+One booking keeps one `transaction_id` from `search` to `cancel`. Results shown
+from the cache or the offer index were found under an earlier transaction, so
+the BAP first sends the chosen provider a signed `search` with the current
+`transaction_id`, and then the `select`.
+
+Provider errors use the BECKN-005 codes, defined in `protocol/orders.py`. A
+request with a missing or invalid signature gets HTTP 401 with a
+`WWW-Authenticate` header, or `Proxy-Authenticate` when the gateway's signature
+is the invalid one (BECKN-006). Other invalid requests get HTTP 400.
+
+## Order actions
+
 Successful transport discovery, transport `select`/`on_select` quote
 validation, `init`/`on_init` initialization, and `confirm`/`on_confirm`
 confirmation are supported, along with whole-order `cancel`/`on_cancel`.
@@ -64,9 +100,9 @@ order. Provider databases are separate per BPP; each provider order identity
 and its inventory deductions commit in one SQLite transaction. Compare-and-set
 state updates prevent timeout/error handling from replacing a confirmed BAP
 state. These constraints provide idempotency and safe status reconciliation:
-a valid provider status showing the same accepted order as `CONFIRMED` can
+a valid provider status showing the same accepted order as `ACTIVE` can
 resolve a pending confirmation without redispatching confirm or deducting
-inventory again. An initialized status or provider error does not prove a
+inventory again. A `DRAFT` order or provider error does not prove a
 pending confirmation failed. Status refresh is authenticated, ownership-scoped,
 CSRF-protected for browser writes, user-triggered and rate-limited to ten
 requests per minute.
@@ -144,7 +180,7 @@ is labelled as an academic prototype, not valid for travel.
   but its current material does not provide a verified v1 hotel or
   experiences profile for this project.
 - Hotel discovery uses Core v1.1.0 with a TDE-owned accommodation mapping.
-  The mapping uses `STAY` fulfillment, destination and stay interval fields,
+  The mapping uses `STAY` fulfillment, the destination and stay interval in its stops,
   `ROOMS`/`GUESTS` intent tags, and nightly room pricing. These are project
   conventions, not an official Beckn tourism profile. Hotel callbacks use
   Core provider-level categories, locations, fulfillments, and item reference
@@ -155,7 +191,7 @@ is labelled as an academic prototype, not valid for travel.
   revalidates dates, room capacity and current pricing. The v2 hotel material
   in `beckn/open-tourism` is not used.
 - Experience discovery uses Core v1.1.0 with a TDE-owned experience mapping:
-  `EXPERIENCE` fulfillment, destination location, a date range, and a
+  `EXPERIENCE` fulfillment with the destination and date range in its stop, and a
   `NUM_PARTICIPANTS` count tag. Provider catalogs expose Core relationship
   references and item quantity. Select carries destination, date, participant
   count, item and fulfillment references in `TDE_EXPERIENCE_BOOKING`.

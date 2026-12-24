@@ -1,3 +1,4 @@
+import type { BecknFulfillment } from "@/lib/beckn-order";
 import { journeyId } from "@/lib/journey";
 import type { ExperienceOption, StayOption, TransportOption } from "@/lib/types";
 
@@ -458,11 +459,13 @@ export interface CategorySelectionResponse {
   booking_display?: Record<string, unknown>;
   order?: {
     id?: string;
-    state?: string;
+    type?: string;
     status?: string;
+    /** Earlier saved bookings only. */
+    state?: string;
     provider?: { id?: string; descriptor?: { name?: string } };
     items?: Array<{ id?: string; descriptor?: { name?: string }; quantity?: { selected?: { count?: number } } }>;
-    fulfillments?: Array<{ type?: string; start?: { time?: { timestamp?: string } }; end?: { time?: { timestamp?: string } }; stops?: Array<{ type?: string; location?: { descriptor?: { name?: string } }; time?: { timestamp?: string } }> }>;
+    fulfillments?: BecknFulfillment[];
     quote?: {
       price?: { currency?: string; value?: string };
       breakup?: Array<{ title?: string; price?: { currency?: string; value?: string } }>;
@@ -541,12 +544,7 @@ export interface BookingRecord {
   };
   order: {
     payments?: Array<{ status?: string }>;
-    fulfillments?: Array<{
-      state?: string;
-      status?: string;
-      start?: { time?: { timestamp?: string }; location?: { address?: { name?: string } } };
-      end?: { time?: { timestamp?: string }; location?: { address?: { name?: string } } };
-    }>;
+    fulfillments?: Array<BecknFulfillment & { state?: string; status?: string }>;
   };
   cancellation_policy?: string;
 }

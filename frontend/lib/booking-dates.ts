@@ -1,9 +1,8 @@
 import type { BookingRecord } from "@/lib/api";
+import { stopTimestamp } from "./beckn-order";
 
-type Edge = "start" | "end";
-
-function providerTimestamp(booking: BookingRecord, edge: Edge): string {
-  return booking.order.fulfillments?.[0]?.[edge]?.time?.timestamp ?? "";
+export function providerTimestamp(booking: BookingRecord, edge: "start" | "end"): string {
+  return stopTimestamp(booking.order.fulfillments?.[0], edge);
 }
 
 function timestampDate(timestamp: string): string {

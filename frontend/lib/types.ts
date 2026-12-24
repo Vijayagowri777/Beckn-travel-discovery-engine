@@ -1,3 +1,5 @@
+import type { BecknFulfillment } from "@/lib/beckn-order";
+
 /* ─────────────────────────────────────────────────────────────────
    Shared domain types — used across API routes, lib/api.ts, and
    page components. No mock data lives here.
@@ -31,10 +33,7 @@ export interface TransportOption {
   priceCheckedAt?: string;
   priceConfirmed?: boolean;
   _beckn?: {
-    fulfillment?: {
-      start?: { time?: { timestamp?: string; range?: { start?: string } } };
-      end?: { time?: { timestamp?: string; range?: { start?: string } } };
-    };
+    fulfillment?: BecknFulfillment;
   };
 }
 

@@ -12,6 +12,9 @@ import sqlite3
 import sys
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from protocol.orders import order_state
+
 
 EXPECTED_BPP_ID = "mock-bus.example.in"
 
@@ -157,7 +160,7 @@ def audit(
         if identity in seen_init:
             conflicts.append("duplicate_init_correlation")
         seen_init.add(identity)
-        if order.get("id") != row["order_id"] or order.get("state") != row["state"]:
+        if order.get("id") != row["order_id"] or order_state(order) != row["state"]:
             conflicts.append("order_identity_or_state_mismatch")
         if order.get("provider", {}).get("id") != provider_id:
             conflicts.append("order_provider_id_mismatch")

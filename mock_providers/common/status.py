@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from common.order_store import get_order, get_order_owner
+from protocol.orders import ErrorCode
 
 
 def build_on_status(data: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
@@ -24,6 +25,6 @@ def build_on_status(data: dict[str, Any], request: dict[str, Any]) -> dict[str, 
     ):
         return {
             "context": context,
-            "error": {"code": "30005", "message": "Provider order was not found for this BAP transaction."},
+            "error": {"code": ErrorCode.ORDER_NOT_FOUND, "message": "Provider order was not found for this BAP transaction."},
         }
     return {"context": context, "message": {"order": order}}

@@ -1,7 +1,9 @@
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 from app.services.transport_normalizer import normalize_transport_callbacks
+from bus_offer import bus_fulfillment
 from common.beckn_converter import build_on_select
 from app.services.beckn_order_builder import build_transport_select
 from protocol.contracts import validate_message
@@ -15,9 +17,8 @@ def _callback():
         message_id="22222222-2222-4222-8222-222222222222",
         provider={"id": data["provider"]["bpp_id"], "uri": data["provider"]["bpp_uri"]},
         item={"id": "BUS-001", "provider_id": data["provider"]["id"]},
-        fulfillment={},
+        fulfillment=bus_fulfillment(data, date.today() + timedelta(days=1)),
         quantity=1,
-        travel_date="2026-10-28",
     )
     callback = build_on_select(data, request)
     return data, request, callback
@@ -70,7 +71,7 @@ def test_provider_accepts_capacity_boundary_and_rejects_above_capacity():
     request["message"]["order"]["items"][0]["quantity"]["selected"]["count"] = 29
     callback = build_on_select(data, request)
     validate_message(callback, "on_select", fresh=False)
-    assert callback["error"]["code"] == "30005"
+    assert callback["error"]["code"] == "40002"
 
 
 def test_selection_request_allows_inventory_capacity_boundary():

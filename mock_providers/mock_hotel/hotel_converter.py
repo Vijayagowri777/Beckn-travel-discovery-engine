@@ -5,14 +5,15 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 from common.booking_details import valid_lead_contact, valid_person_genders, valid_person_names
+from protocol.orders import ErrorCode, stop_city, stop_timestamp
 
 
 def parse_hotel_search(request: dict[str, Any]) -> tuple[str, str, str, int, int]:
     intent = request["message"]["intent"]
     fulfillment = intent["fulfillment"]
-    destination = fulfillment["location"]["descriptor"]["name"].strip()
-    start = fulfillment["start"]["time"]["range"]["start"]
-    end = fulfillment["end"]["time"]["range"]["end"]
+    destination = stop_city(fulfillment, "START").strip()
+    start = stop_timestamp(fulfillment, "START")
+    end = stop_timestamp(fulfillment, "END")
     counts = {
         tag.get("descriptor", {}).get("code"): tag
         for tag in intent.get("tags", [])
@@ -56,7 +57,6 @@ def _item(provider: dict[str, Any], hotel: dict[str, Any], room: dict[str, Any],
         },
         "quantity": {
             "available": {"count": room["availability"]},
-            "requested": {"rooms": rooms, "guests": guests},
         },
         "tags": [{
             "descriptor": {"code": "HOTEL_DETAILS"},
@@ -198,12 +198,14 @@ def build_hotel_on_select(data: dict[str, Any], request: dict[str, Any]) -> dict
         context = _hotel_context(request, "on_select", data)
         details = _hotel_request_details(request)
         order = request.get("message", {}).get("order", {})
-        if not details or order.get("provider", {}).get("id") != provider["id"]:
-            return {"context": context, "error": {"code": "30005", "message": "Hotel selection details are invalid."}}
+        if order.get("provider", {}).get("id") != provider["id"]:
+            return {"context": context, "error": {"code": ErrorCode.PROVIDER_NOT_FOUND, "message": "Selected provider is unknown."}}
+        if not details:
+            return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Hotel selection details are invalid."}}
         item, fulfillment, rooms, guests = details
         room_data = _room(data, str(item.get("id", "")))
         if room_data is None:
-            return {"context": context, "error": {"code": "30004", "message": "Selected room is unavailable."}}
+            return {"context": context, "error": {"code": ErrorCode.ITEM_NOT_FOUND, "message": "Selected room is unavailable."}}
         hotel, room = room_data
         tags = _tag_map(order.get("tags", []), "TDE_HOTEL_BOOKING")
         try:
@@ -229,20 +231,22 @@ def build_hotel_on_select(data: dict[str, Any], request: dict[str, Any]) -> dict
             )
         except (KeyError, TypeError, AttributeError, ValueError):
             valid = False
-        if not valid or room["availability"] < rooms or room["capacity"] * rooms < guests:
-            return {"context": context, "error": {"code": "30005", "message": "Room, dates or guest capacity are unavailable."}}
+        if not valid:
+            return {"context": context, "error": {"code": ErrorCode.FULFILLMENT_UNAVAILABLE, "message": "Room, dates or guest capacity are unavailable."}}
+        if room["availability"] < rooms or room["capacity"] * rooms < guests:
+            return {"context": context, "error": {"code": ErrorCode.QUANTITY_UNAVAILABLE, "message": "Room, dates or guest capacity are unavailable."}}
         nightly = Decimal(str(room["price"]["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total = (nightly * (check_out - check_in).days * rooms).quantize(Decimal("0.01"))
         return {
             "context": context,
             "message": {"order": {
                 "id": f"order-{request['context']['transaction_id'][:8]}-{request['context']['message_id'][:8]}-{room['room_id']}",
-                "state": "SELECTED",
+                "type": "DRAFT",
                 "provider": {"id": provider["id"], "descriptor": {"name": provider["name"]}},
                 "items": [{
                     "id": item["id"],
                     "descriptor": {"name": f"{hotel['name']} — {room['name']}"},
-                    "fulfillment": fulfillment,
+                    "fulfillment_ids": [fulfillment["id"]],
                     "price": {"currency": room["price"]["currency"], "value": f"{nightly:.2f}"},
                     "quantity": {"selected": {"count": rooms}, "available": {"count": room["availability"]}},
                 }],
@@ -264,7 +268,7 @@ def build_hotel_on_init(data: dict[str, Any], request: dict[str, Any]) -> dict[s
         order = request.get("message", {}).get("order", {})
         selected_order = selected["message"]["order"]
         if selected_order["quote"]["price"]["currency"] != order.get("quote", {}).get("price", {}).get("currency"):
-            return {"context": context, "error": {"code": "30006", "message": "Hotel quote currency changed."}}
+            return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Hotel quote currency changed."}}
         expiry = _tag_map(order.get("tags", []), "TDE_QUOTE").get("EXPIRES_AT", "")
         try:
             expires_at = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
@@ -272,7 +276,7 @@ def build_hotel_on_init(data: dict[str, Any], request: dict[str, Any]) -> dict[s
         except ValueError:
             expired = True
         if expired:
-            return {"context": context, "error": {"code": "30005", "message": "Hotel quote expired."}}
+            return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Hotel quote expired."}}
         submitted_price = order.get("quote", {}).get("price", {})
         try:
             submitted_amount = Decimal(submitted_price.get("value", ""))
@@ -284,7 +288,7 @@ def build_hotel_on_init(data: dict[str, Any], request: dict[str, Any]) -> dict[s
         except (InvalidOperation, TypeError, ValueError):
             valid_quote = False
         if not valid_quote:
-            return {"context": context, "error": {"code": "30005", "message": "Hotel quote is invalid."}}
+            return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Hotel quote is invalid."}}
         # Core tags use repeated NAME/ROOM descriptors; preserve ordered entries.
         guest_entries = next(
             (tag.get("list", []) for tag in order.get("tags", [])
@@ -323,13 +327,13 @@ def build_hotel_on_init(data: dict[str, Any], request: dict[str, Any]) -> dict[s
             or not valid_person_genders(genders, expected_guests)
             or any(room < 1 or room > quantity for _name, room in people)
         ):
-            return {"context": context, "error": {"code": "30005", "message": "Guest details or room allocation are invalid."}}
+            return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Guest details or room allocation are invalid."}}
         hotel, room = room_data
         if any(sum(1 for _, assigned in people if assigned == index) > room["capacity"] for index in range(1, quantity + 1)):
-            return {"context": context, "error": {"code": "30005", "message": "Room guest capacity was exceeded."}}
+            return {"context": context, "error": {"code": ErrorCode.QUANTITY_UNAVAILABLE, "message": "Room guest capacity was exceeded."}}
         billing = order.get("billing", {})
         if not valid_lead_contact(billing):
-            return {"context": context, "error": {"code": "30005", "message": "Hotel contact details are incomplete."}}
+            return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Hotel contact details are incomplete."}}
         return {
             "context": context,
             "message": {"order": {
@@ -338,7 +342,6 @@ def build_hotel_on_init(data: dict[str, Any], request: dict[str, Any]) -> dict[s
                     f"order-{request['context']['transaction_id'][:8]}-"
                     f"{request['context']['message_id'][:8]}-{room['room_id']}"
                 ),
-                "state": "INITIALIZED",
                 "billing": billing,
                 "tags": order.get("tags", []),
                 "payments": [{

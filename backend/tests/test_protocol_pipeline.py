@@ -20,7 +20,7 @@ from app.api.search import router as search_router
 from app.api.on_search import router as callback_router
 from app.core.config import settings
 from app.services.search_cache import SearchCache
-from protocol.signing import Identity
+from protocol.signing import Identity, wire_bytes
 from scripts.provision_beckn_keys import provision
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -102,7 +102,32 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         # The repeated search came from the cache but still saved its own snapshot.
         saved = self.repository.save_many.await_args_list
         self.assertEqual(len({call.kwargs["transaction_id"] for call in saved}), 3)
-        self.assertEqual(sum(p==8000 and path=="/api/on_search" for p,path in self.transport.calls), 6)
+        self.assertEqual(sum(p==8000 and path=="/on_search" for p,path in self.transport.calls), 6)
+
+    async def test_search_works_with_a_gateway_that_does_not_name_the_providers(self):
+        def without_header(app):
+            async def standard_gateway(scope, receive, send):
+                async def reply(message):
+                    if message["type"] == "http.response.start":
+                        message["headers"] = [h for h in message["headers"] if h[0].lower() != b"x-tde-expected-providers"]
+                    await send(message)
+                await app(scope, receive, reply)
+            return standard_gateway
+        self.apps[9000] = without_header(gateway)
+        response = await self.search()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["counts"]["transport"], offers("bus", "train", "flight"))
+
+    async def test_bad_gateway_signature_is_reported_as_the_gateways(self):
+        from backend.tests.test_protocol_recovery import pair
+        request, _ = pair()
+        body = wire_bytes(request)
+        headers = self.apps[8000].state.beckn_identity.headers(body)
+        headers["X-Gateway-Authorization"] = self.apps[5002].state.beckn_identity.headers(body)["Authorization"]
+        response = await self.client.post("http://localhost:5001/search", content=body, headers=headers)
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("proxy-authenticate", response.headers)
+        self.assertNotIn("www-authenticate", response.headers)
 
     async def test_partial_empty_and_zero_provider_recovery(self):
         self.down.add(5001)
@@ -166,8 +191,9 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_unsigned_gateway_provider_and_callback_rejected(self):
         from backend.tests.test_protocol_recovery import pair
         request, callback = pair()
-        for port, path, payload in ((9000,"/search",request),(5001,"/search",request),(8000,"/api/on_search",callback)):
+        for port, path, payload in ((9000,"/search",request),(5001,"/search",request),(8000,"/on_search",callback)):
             response = await self.client.post(f"http://localhost:{port}{path}", json=payload)
-            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.status_code, 401)
+            self.assertTrue(response.headers["www-authenticate"].startswith("Signature realm="))
             self.assertEqual(response.json()["message"]["ack"]["status"], "NACK")
             self.assertIn("error", response.json())

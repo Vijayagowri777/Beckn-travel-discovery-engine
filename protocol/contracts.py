@@ -13,6 +13,8 @@ from jsonschema import Draft7Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
 
+from protocol.orders import find_stop, stop_city, stop_timestamp
+
 VERSION = "1.1.0"
 DOMAIN = "TRV"  # TDE local network identifier, not an official domain assignment.
 TTL = "PT30S"
@@ -108,6 +110,8 @@ def validate_message(payload, action, fresh=True):
     age = (datetime.now(timezone.utc) - timestamp(context["timestamp"])).total_seconds()
     if fresh and (age < -5 or age > int(match[1])):
         raise ProtocolError("TDE profile: expired/future message")
+    if action == "search" and {"start", "end", "location"} & payload["message"].get("intent", {}).get("fulfillment", {}).keys():
+        raise ProtocolError("TDE profile: use fulfillment.stops, not start, end or location")
     if action == "search" and is_transport:
         intent = payload.get("message", {}).get("intent", {})
         stops = intent.get("fulfillment", {}).get("stops", [])
@@ -116,8 +120,6 @@ def validate_message(payload, action, fresh=True):
         for stop in stops:
             if not stop.get("location", {}).get("descriptor", {}).get("name"):
                 raise ProtocolError("TDE transport: city name required")
-        if "start" in intent.get("fulfillment", {}):
-            raise ProtocolError("Use stop.time, not legacy fulfillment.start")
     elif action == "search":
         if _is_experience_message(payload):
             _validate_experience_search(payload)
@@ -168,7 +170,9 @@ def validate_message(payload, action, fresh=True):
 def _is_transport_message(payload):
     intent = payload.get("message", {}).get("intent", {}) if isinstance(payload, dict) else {}
     fulfillment = intent.get("fulfillment", {}) if isinstance(intent, dict) else {}
-    stops = fulfillment.get("stops", []) if isinstance(fulfillment, dict) else []
+    if not isinstance(fulfillment, dict) or fulfillment.get("type") in {"STAY", "EXPERIENCE"}:
+        return False
+    stops = fulfillment.get("stops", [])
     return isinstance(stops, list) and {"START", "END"} <= {
         stop.get("type") for stop in stops if isinstance(stop, dict)
     }
@@ -182,8 +186,8 @@ def _is_experience_message(payload):
 def _validate_experience_search(payload):
     intent = payload.get("message", {}).get("intent", {})
     fulfillment = intent.get("fulfillment", {})
-    destination = fulfillment.get("location", {}).get("descriptor", {}).get("name")
-    start = fulfillment.get("start", {}).get("time", {}).get("range", {})
+    destination = stop_city(fulfillment, "START")
+    start = find_stop(fulfillment, "START").get("time", {}).get("range", {})
     if not destination or not start.get("start") or not start.get("end"):
         raise ProtocolError("TDE experience profile: destination and date range required")
     tags = {
@@ -205,11 +209,7 @@ def _validate_experience_search(payload):
 def _validate_hotel_search(payload):
     intent = payload.get("message", {}).get("intent", {})
     fulfillment = intent.get("fulfillment", {})
-    location = fulfillment.get("location", {})
-    destination = location.get("descriptor", {}).get("name") if isinstance(location, dict) else None
-    start = fulfillment.get("start", {}).get("time", {}).get("range", {})
-    end = fulfillment.get("end", {}).get("time", {}).get("range", {})
-    if not destination or not start.get("start") or not end.get("end"):
+    if not stop_city(fulfillment, "START") or not stop_timestamp(fulfillment, "START") or not stop_timestamp(fulfillment, "END"):
         raise ProtocolError("TDE hotel profile: destination and stay interval required")
     tags = {
         tag.get("descriptor", {}).get("code"): tag

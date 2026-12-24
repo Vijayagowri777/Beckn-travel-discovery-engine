@@ -7,7 +7,7 @@ import Footer from "@/components/Footer";
 import BookingCard from "@/components/BookingCard";
 import { getBookingsRequest } from "@/lib/api";
 import type { BookingRecord } from "@/lib/api";
-import { formatBookingDate, transportSchedule } from "@/lib/booking-dates";
+import { formatBookingDate, providerTimestamp, transportSchedule } from "@/lib/booking-dates";
 
 interface Props {
   searchParams: Promise<{ kind?: string }>;
@@ -53,7 +53,7 @@ function scheduledAt(booking: BookingRecord): string {
     booking.display.date
     || booking.display.checkIn
     || booking.display.departure
-    || booking.order.fulfillments?.[0]?.start?.time?.timestamp
+    || providerTimestamp(booking, "start")
     || "",
   );
   if (!rawDate) return "";

@@ -10,7 +10,6 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, BackgroundTasks
-from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pymongo.errors import PyMongoError
@@ -45,7 +44,11 @@ from protocol.contracts import (
     prepare_discovery_validation,
     prepare_order_validation,
 )
+from protocol.orders import ErrorCode
+from protocol.responses import reject
 from protocol.signing import Identity, signed_post
+
+GATEWAY_ID = "mock-gateway.example.in"
 
 logging.basicConfig(level=logging.INFO)
 
@@ -59,7 +62,7 @@ def _storage_error_callback(request: dict, provider: dict, action: str) -> dict:
             "bpp_uri": provider["bpp_uri"],
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         },
-        "error": {"code": "30005", "message": "Provider storage is unavailable; the action was not completed."},
+        "error": {"code": ErrorCode.BUSINESS_ERROR, "message": "Provider storage is unavailable; the action was not completed."},
     }
 
 
@@ -116,7 +119,7 @@ def create_app(provider_dir: Path) -> FastAPI:
                          request["context"]["transaction_id"], type(error).__name__)
             on_search = _storage_error_callback(request, data["provider"], "search")
         validate_message(on_search, "on_search")
-        url = f"{request['context']['bap_uri']}/api/on_search"
+        url = f"{request['context']['bap_uri']}/on_search"
         transaction_id = request.get("context", {}).get("transaction_id")
         started_at = time.monotonic()
         try:
@@ -150,7 +153,7 @@ def create_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_select",
+                f"{request['context']['bap_uri']}/on_select",
                 callback,
                 app.state.beckn_identity,
             )
@@ -198,7 +201,7 @@ def create_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_init",
+                f"{request['context']['bap_uri']}/on_init",
                 callback,
                 app.state.beckn_identity,
             )
@@ -219,7 +222,7 @@ def create_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_confirm",
+                f"{request['context']['bap_uri']}/on_confirm",
                 callback,
                 app.state.beckn_identity,
             )
@@ -243,7 +246,7 @@ def create_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_status",
+                f"{request['context']['bap_uri']}/on_status",
                 callback,
                 app.state.beckn_identity,
             )
@@ -267,7 +270,7 @@ def create_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_cancel",
+                f"{request['context']['bap_uri']}/on_cancel",
                 callback,
                 app.state.beckn_identity,
             )
@@ -288,15 +291,9 @@ def create_app(provider_dir: Path) -> FastAPI:
             identity = app.state.beckn_identity
             identity.verify(raw_body, request.headers, payload["context"]["bap_id"])
             identity.check_address(payload["context"]["bap_id"], payload["context"]["bap_uri"])
-            gateway_authorization = request.headers.get("x-gateway-authorization")
-            if gateway_authorization:
-                identity.verify(
-                    raw_body,
-                    {"Authorization": gateway_authorization},
-                    "mock-gateway.example.in",
-                )
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated search"), status_code=400)
+            identity.verify_gateway(raw_body, request.headers, GATEWAY_ID)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated search", app.state.beckn_identity)
         background_tasks.add_task(reply, payload)
         return ack()
 
@@ -314,11 +311,9 @@ def create_app(provider_dir: Path) -> FastAPI:
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-            gateway_authorization = request.headers.get("x-gateway-authorization")
-            if gateway_authorization:
-                identity.verify(raw_body, {"Authorization": gateway_authorization}, "mock-gateway.example.in")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated select"), status_code=400)
+            identity.verify_gateway(raw_body, request.headers, GATEWAY_ID)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated select", app.state.beckn_identity)
         logger.info(
             "select accepted transaction_id=%s message_id=%s",
             payload["context"]["transaction_id"],
@@ -341,8 +336,8 @@ def create_app(provider_dir: Path) -> FastAPI:
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated init"), status_code=400)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated init", app.state.beckn_identity)
         background_tasks.add_task(init_reply, payload)
         return ack()
 
@@ -360,8 +355,8 @@ def create_app(provider_dir: Path) -> FastAPI:
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated confirm"), status_code=400)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated confirm", app.state.beckn_identity)
         background_tasks.add_task(confirm_reply, payload)
         return ack()
 
@@ -379,8 +374,8 @@ def create_app(provider_dir: Path) -> FastAPI:
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated status"), status_code=400)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated status", app.state.beckn_identity)
         background_tasks.add_task(status_reply, payload)
         return ack()
 
@@ -398,8 +393,8 @@ def create_app(provider_dir: Path) -> FastAPI:
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated cancel"), status_code=400)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated cancel", app.state.beckn_identity)
         background_tasks.add_task(cancel_reply, payload)
         return ack()
 
@@ -440,7 +435,7 @@ def create_hotel_app(provider_dir: Path) -> FastAPI:
         live_data = with_current_inventory(data, data["provider"]["bpp_id"], "hotel", request)
         callback = build_hotel_on_search(live_data, request)
         validate_message(callback, "on_search")
-        callback_url = f"{request['context']['bap_uri']}/api/on_search"
+        callback_url = f"{request['context']['bap_uri']}/on_search"
         transaction_id = request.get("context", {}).get("transaction_id")
         started_at = time.monotonic()
         try:
@@ -473,15 +468,9 @@ def create_hotel_app(provider_dir: Path) -> FastAPI:
             identity = app.state.beckn_identity
             identity.verify(raw_body, request.headers, payload["context"]["bap_id"])
             identity.check_address(payload["context"]["bap_id"], payload["context"]["bap_uri"])
-            gateway_authorization = request.headers.get("x-gateway-authorization")
-            if gateway_authorization:
-                identity.verify(
-                    raw_body,
-                    {"Authorization": gateway_authorization},
-                    "mock-gateway.example.in",
-                )
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated search"), status_code=400)
+            identity.verify_gateway(raw_body, request.headers, GATEWAY_ID)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated search", app.state.beckn_identity)
         asyncio.create_task(reply(payload))
         return ack()
 
@@ -519,7 +508,7 @@ def create_experience_app(provider_dir: Path) -> FastAPI:
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{request['context']['bap_uri']}/api/on_search",
+                f"{request['context']['bap_uri']}/on_search",
                 callback,
                 app.state.beckn_identity,
             )
@@ -536,11 +525,9 @@ def create_experience_app(provider_dir: Path) -> FastAPI:
             identity = app.state.beckn_identity
             identity.verify(raw_body, request.headers, payload["context"]["bap_id"])
             identity.check_address(payload["context"]["bap_id"], payload["context"]["bap_uri"])
-            gateway_authorization = request.headers.get("x-gateway-authorization")
-            if gateway_authorization:
-                identity.verify(raw_body, {"Authorization": gateway_authorization}, "mock-gateway.example.in")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack("Invalid or unauthenticated search"), status_code=400)
+            identity.verify_gateway(raw_body, request.headers, GATEWAY_ID)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, "Invalid or unauthenticated search", app.state.beckn_identity)
         background_tasks.add_task(reply, payload)
         return ack()
 
@@ -579,13 +566,13 @@ def _register_category_booking_routes(app: FastAPI, data: dict, select_builder, 
                 logger.error("provider order persistence failed action=init")
                 callback = {
                     "context": callback["context"],
-                    "error": {"code": "30005", "message": "Provider could not save the initialized order."},
+                    "error": {"code": ErrorCode.BUSINESS_ERROR, "message": "Provider could not save the initialized order."},
                 }
                 validate_message(callback, "on_init")
         try:
             response = await signed_post(
                 app.state.http_client,
-                f"{payload['context']['bap_uri']}/api/{callback_action}",
+                f"{payload['context']['bap_uri']}/{callback_action}",
                 callback,
                 app.state.beckn_identity,
             )
@@ -611,8 +598,8 @@ def _register_category_booking_routes(app: FastAPI, data: dict, select_builder, 
                 or payload["context"].get("bpp_uri") != data["provider"]["bpp_uri"]
             ):
                 raise ProtocolError("Request is addressed to a different provider.")
-        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-            return JSONResponse(ack(f"Invalid or unauthenticated {action}"), status_code=400)
+        except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+            return reject(error, f"Invalid or unauthenticated {action}", app.state.beckn_identity)
         background_tasks.add_task(send_callback, action, payload)
         return ack()
 

@@ -7,6 +7,7 @@ from typing import Any
 from copy import deepcopy
 
 from app.services.search_session import valid_callbacks
+from protocol.orders import find_stop
 
 
 def normalize_transport_callbacks(
@@ -65,13 +66,7 @@ def _resolve_relationships(provider, item):
     refs = item.get("fulfillment_ids", [])
     fulfillment = next((f for f in provider.get("fulfillments", []) if f.get("id") in refs), None)
     if fulfillment:
-        fulfillment = deepcopy(fulfillment)
-        stops = fulfillment.get("stops", [])
-        fulfillment["start"] = next((s for s in stops if s.get("type") == "START"), {})
-        fulfillment["end"] = next((s for s in stops if s.get("type") == "END"), {})
-        # Endpoints alone do not assert that no unlisted intermediate stops exist.
-        fulfillment.pop("stops", None)
-        adapted["fulfillment"] = fulfillment
+        adapted["fulfillment"] = deepcopy(fulfillment)
     adapted["category_id"] = next(iter(item.get("category_ids", [])), "")
     return adapted
 
@@ -99,14 +94,15 @@ def _normalize_item(
     if availability is None or availability < requested_travellers:
         return None
 
-    departure_city = _location_name(fulfillment.get("start"))
-    arrival_city = _location_name(fulfillment.get("end"))
+    start, end = find_stop(fulfillment, "START"), find_stop(fulfillment, "END")
+    departure_city = _location_name(start)
+    arrival_city = _location_name(end)
     if not departure_city or not arrival_city:
         return None
 
     mode = _mode(item, fulfillment)
-    departure_timestamp = _timestamp_value(fulfillment.get("start"))
-    arrival_timestamp = _timestamp_value(fulfillment.get("end"))
+    departure_timestamp = _timestamp_value(start)
+    arrival_timestamp = _timestamp_value(end)
     departure = _display_time(departure_timestamp)
     arrival = _display_time(arrival_timestamp)
     duration = _duration_value(
@@ -115,7 +111,8 @@ def _normalize_item(
         arrival_timestamp,
     )
     stops = fulfillment.get("stops")
-    stop_count = len(stops) - 2 if isinstance(stops, list) and len(stops) >= 2 else None
+    # Two endpoints alone do not say that there are no unlisted stops between them.
+    stop_count = len(stops) - 2 if isinstance(stops, list) and len(stops) > 2 else None
     currency = _text(price.get("currency")) or ""
     total_price = (price_value * requested_travellers).quantize(
         Decimal("0.01"),

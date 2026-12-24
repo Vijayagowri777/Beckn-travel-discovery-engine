@@ -1,6 +1,7 @@
 "use client";
 
 import { useSearchParams, useRouter } from "next/navigation";
+import { stopTimestamp } from "@/lib/beckn-order";
 import { providerDateInIndia } from "@/lib/booking-dates";
 import PriceCheck from "@/components/PriceCheck";
 import Link from "next/link";
@@ -51,14 +52,12 @@ function parseDurationMinutes(value: string): number | null {
 }
 
 function transportArrivalDate(option: TransportOption): string {
-  const timestamp = option._beckn?.fulfillment?.end?.time?.timestamp
-    || option._beckn?.fulfillment?.end?.time?.range?.start;
+  const timestamp = stopTimestamp(option._beckn?.fulfillment, "end");
   return option.arrivalDate || (timestamp ? providerDateInIndia(timestamp) : "");
 }
 
 function transportDepartureDate(option: TransportOption): string {
-  const timestamp = option._beckn?.fulfillment?.start?.time?.timestamp
-    || option._beckn?.fulfillment?.start?.time?.range?.start;
+  const timestamp = stopTimestamp(option._beckn?.fulfillment, "start");
   return option.departureDate || (timestamp ? providerDateInIndia(timestamp) : "");
 }
 

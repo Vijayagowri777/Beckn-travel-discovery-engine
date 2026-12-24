@@ -48,9 +48,13 @@ def hotel_search(rooms=1, guests=2):
         "context": {"transaction_id": str(uuid4()), "bap_uri": "http://localhost:8000"},
         "message": {"intent": {
             "fulfillment": {
-                "location": {"descriptor": {"name": "Hyderabad"}},
-                "start": {"time": {"range": {"start": f"{FUTURE_DATE.isoformat()}T00:00:00Z"}}},
-                "end": {"time": {"range": {"end": f"{(FUTURE_DATE + timedelta(days=2)).isoformat()}T00:00:00Z"}}},
+                "type": "STAY",
+                "stops": [
+                    {"type": "START", "location": {"descriptor": {"name": "Hyderabad"}},
+                     "time": {"timestamp": f"{FUTURE_DATE.isoformat()}T00:00:00Z"}},
+                    {"type": "END", "location": {"descriptor": {"name": "Hyderabad"}},
+                     "time": {"timestamp": f"{(FUTURE_DATE + timedelta(days=2)).isoformat()}T00:00:00Z"}},
+                ],
             },
             "tags": [
                 {"descriptor": {"code": "ROOMS"}, "list": [{"descriptor": {"code": "COUNT"}, "value": str(rooms)}]},
@@ -65,11 +69,15 @@ def experience_search():
         "context": {"transaction_id": str(uuid4()), "bap_uri": "http://localhost:8000"},
         "message": {"intent": {
             "fulfillment": {
-                "location": {"descriptor": {"name": "Hyderabad"}},
-                "start": {"time": {"range": {
-                    "start": f"{FUTURE_DATE.isoformat()}T00:00:00Z",
-                    "end": f"{FUTURE_DATE.isoformat()}T23:59:59Z",
-                }}},
+                "type": "EXPERIENCE",
+                "stops": [{
+                    "type": "START",
+                    "location": {"descriptor": {"name": "Hyderabad"}},
+                    "time": {"range": {
+                        "start": f"{FUTURE_DATE.isoformat()}T00:00:00Z",
+                        "end": f"{FUTURE_DATE.isoformat()}T23:59:59Z",
+                    }},
+                }],
             },
             "tags": [{
                 "descriptor": {"code": "NUM_PARTICIPANTS"},
@@ -161,7 +169,7 @@ class CategoryBookingConverterTests(unittest.TestCase):
         validate_message(initialized, "on_init")
         self.assertEqual(initialized["context"]["transaction_id"], tx)
         self.assertEqual(initialized["context"]["message_id"], init["context"]["message_id"])
-        self.assertEqual(initialized["message"]["order"]["state"], "INITIALIZED")
+        self.assertEqual(initialized["message"]["order"]["type"], "DRAFT")
         self.assertTrue(initialized["message"]["order"]["id"])
         returned_guests = next(
             tag for tag in initialized["message"]["order"]["tags"]
@@ -292,7 +300,7 @@ class CategoryBookingConverterTests(unittest.TestCase):
         validate_message(initialized, "on_init")
         self.assertEqual(initialized["context"]["transaction_id"], tx)
         self.assertEqual(initialized["context"]["message_id"], init["context"]["message_id"])
-        self.assertEqual(initialized["message"]["order"]["state"], "INITIALIZED")
+        self.assertEqual(initialized["message"]["order"]["type"], "DRAFT")
         self.assertTrue(initialized["message"]["order"]["id"])
         returned_participants = next(
             tag for tag in initialized["message"]["order"]["tags"]
@@ -363,7 +371,7 @@ class CategoryBookingConverterTests(unittest.TestCase):
             "participants": 2,
             "fulfillment_id": fulfillment["id"],
         })
-        select["message"]["order"]["fulfillments"][0]["start"]["time"]["timestamp"] = (
+        select["message"]["order"]["fulfillments"][0]["stops"][0]["time"]["timestamp"] = (
             datetime.combine(FUTURE_DATE, datetime.min.time(), timezone(timedelta(hours=5, minutes=30)))
             .replace(hour=10).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         )

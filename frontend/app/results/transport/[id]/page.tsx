@@ -4,6 +4,7 @@ import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import type { TransportOption } from "@/lib/types";
 import TransportSelectButton from "@/components/TransportSelectButton";
+import { stopTimestamp } from "@/lib/beckn-order";
 import { providerDateInIndia } from "@/lib/booking-dates";
 
 interface Props {
@@ -96,10 +97,8 @@ export default async function TransportDetailPage({ params, searchParams }: Prop
         timeZone: "UTC",
       })
     : "Date as selected";
-  const startTimestamp = opt._beckn?.fulfillment?.start?.time?.timestamp
-    || opt._beckn?.fulfillment?.start?.time?.range?.start;
-  const endTimestamp = opt._beckn?.fulfillment?.end?.time?.timestamp
-    || opt._beckn?.fulfillment?.end?.time?.range?.start;
+  const startTimestamp = stopTimestamp(opt._beckn?.fulfillment, "start");
+  const endTimestamp = stopTimestamp(opt._beckn?.fulfillment, "end");
   const departureDateValue = opt.departureDate || (startTimestamp ? providerDateInIndia(startTimestamp) : "") || storedQuery?.date;
   const arrivalDateValue = opt.arrivalDate || (endTimestamp ? providerDateInIndia(endTimestamp) : "");
   const departureDate = formatDate(departureDateValue);

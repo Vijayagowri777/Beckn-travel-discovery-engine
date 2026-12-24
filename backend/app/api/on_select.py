@@ -11,8 +11,9 @@ from app.services.selection_session import finish
 from app.core.database import get_db
 from app.repositories.transport_selections import TransportSelectionRepository
 from protocol.contracts import ProtocolError, ack, validate_message
+from protocol.responses import reject
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -34,7 +35,7 @@ async def on_select(request: Request):
             context.get("transaction_id", "unknown"),
             context.get("message_id", "unknown"),
         )
-        return JSONResponse(ack("Invalid, untrusted or expired selection callback"), status_code=400)
+        return reject(error, "Invalid, untrusted or expired selection callback", request.app.state.beckn_identity)
     context = payload["context"]
     repository = TransportSelectionRepository(get_db())
     attempt = await repository.get_for_callback(context["transaction_id"], context["message_id"])

@@ -1,14 +1,18 @@
+import base64
 import json
 import asyncio
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
-from unittest.mock import patch
+from nacl.signing import SigningKey
 
 from common.server import create_hotel_app
 from mock_hotel.hotel_converter import build_hotel_on_search
+from protocol.signing import Identity
 
 
 ROOT = Path(__file__).parents[1]
@@ -25,9 +29,13 @@ def request(destination="Hyderabad", rooms=1, guests=2):
         "message": {
             "intent": {
                 "fulfillment": {
-                    "location": {"descriptor": {"name": destination}},
-                    "start": {"time": {"range": {"start": "2026-10-28T00:00:00Z"}}},
-                    "end": {"time": {"range": {"end": "2026-10-30T00:00:00Z"}}},
+                    "type": "STAY",
+                    "stops": [
+                        {"type": "START", "location": {"descriptor": {"name": destination}},
+                         "time": {"timestamp": "2026-10-28T00:00:00Z"}},
+                        {"type": "END", "location": {"descriptor": {"name": destination}},
+                         "time": {"timestamp": "2026-10-30T00:00:00Z"}},
+                    ],
                 },
                 "tags": [
                     {"descriptor": {"code": "ROOMS"}, "list": [
@@ -50,7 +58,9 @@ class HotelConverterTests(unittest.TestCase):
         self.assertEqual(callback["context"]["transaction_id"], "tx-hotel-1")
         self.assertEqual(callback["context"]["action"], "on_search")
         self.assertTrue(all(item["id"].startswith("mock-hotel.example.in:") for item in items))
-        self.assertTrue(all(item["quantity"]["requested"]["guests"] == 2 for item in items))
+        self.assertTrue(all(
+            {"descriptor": {"code": "GUESTS"}, "value": "2"} in item["tags"][0]["list"] for item in items
+        ))
 
     def test_filters_by_room_capacity_and_room_availability(self):
         callback = build_hotel_on_search(DATA, request(rooms=2, guests=8))
@@ -76,10 +86,20 @@ class HotelConverterTests(unittest.TestCase):
             with patch.dict("os.environ", {"DELAY_SECONDS": "0"}):
                 app = create_hotel_app(ROOT / "mock_hotel")
 
+            key = SigningKey.generate()
+            registry = {"hotel": {"key_id": "1", "public_key": base64.b64encode(bytes(key.verify_key)).decode()}}
+            app.state.beckn_identity = Identity("hotel", bytes(key), registry)
+            search = request()
+            search["context"].update({
+                "domain": "TRV", "version": "1.1.0", "ttl": "PT30S", "action": "search", "bap_id": "bap.example.in",
+                "transaction_id": str(uuid4()), "message_id": str(uuid4()),
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            })
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://hotel") as client:
-                response = await client.post("/search", json=request())
-            self.assertEqual(response.status_code, 400)
+                response = await client.post("/search", json=search)
+            self.assertEqual(response.status_code, 401)
+            self.assertIn("www-authenticate", response.headers)
             self.assertEqual(response.json()["error"]["message"], "Invalid or unauthenticated search")
 
         asyncio.run(scenario())

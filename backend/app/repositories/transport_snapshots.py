@@ -40,6 +40,7 @@ class TransportSnapshotRepository:
         query: dict[str, Any],
         offers: list[dict[str, Any]],
         journey_id: str | None = None,
+        asked: frozenset[str] | None = None,
     ) -> None:
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(seconds=self._ttl_seconds)
@@ -56,6 +57,7 @@ class TransportSnapshotRepository:
                 "createdAt": now,
                 "expiresAt": expires_at,
                 "journeyId": journey_id,
+                "providerSearched": asked is None or (offer.get("_beckn") or {}).get("bpp_id") in asked,
             }
             writes.append(ReplaceOne(
                 {"transactionId": transaction_id, "offerId": offer_id},
@@ -94,4 +96,5 @@ class TransportSnapshotRepository:
             "query": query,
             "transaction_id": transaction_id,
             "journey_id": document.get("journeyId"),
+            "provider_searched": document.get("providerSearched", True),
         }

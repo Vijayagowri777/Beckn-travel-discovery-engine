@@ -12,8 +12,9 @@ from app.services.discovery import discovery_index
 from app.services.search_cache import search_cache
 from app.services.selection_session import finish
 from protocol.contracts import ProtocolError, ack, validate_message
+from protocol.responses import reject
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -35,7 +36,7 @@ async def on_confirm(request: Request):
             context.get("transaction_id", "unknown"),
             context.get("message_id", "unknown"),
         )
-        return JSONResponse(ack("Invalid, untrusted or expired confirmation callback"), status_code=400)
+        return reject(error, "Invalid, untrusted or expired confirmation callback", request.app.state.beckn_identity)
 
     context = payload["context"]
     if context.get("bap_id") != settings.bap_id or context.get("bap_uri") != settings.bap_uri:

@@ -17,6 +17,14 @@ from nacl.exceptions import BadSignatureError
 
 from protocol.contracts import ProtocolError
 
+class SignatureError(ProtocolError):
+    """The sender could not be authenticated."""
+
+
+class GatewaySignatureError(SignatureError):
+    """The gateway that forwarded the request could not be authenticated."""
+
+
 DEFAULT_HOME = Path(__file__).resolve().parents[1] / ".local" / "beckn"
 
 
@@ -83,35 +91,47 @@ class Identity:
             or ""
         )
         if not auth.startswith("Signature "):
-            raise ProtocolError("Missing subscriber signature")
+            raise SignatureError("Missing subscriber signature")
         pairs = re.findall(r'([A-Za-z]+)="([^"\r\n]*)"', auth[10:])
         fields = dict(pairs)
         if len(fields) != len(pairs) or set(fields) != {"keyId", "algorithm", "created", "expires", "headers", "signature"}:
-            raise ProtocolError("Malformed subscriber signature")
+            raise SignatureError("Malformed subscriber signature")
         entry = self.registry.get(expected_sender)
         if not entry or fields["keyId"] != f'{expected_sender}|{entry["key_id"]}|ed25519':
-            raise ProtocolError("Untrusted signing key")
+            raise SignatureError("Untrusted signing key")
         if fields["algorithm"] != "ed25519" or fields["headers"] != "(created) (expires) digest":
-            raise ProtocolError("Unsupported signature parameters")
+            raise SignatureError("Unsupported signature parameters")
         try:
             created, expires = int(fields["created"]), int(fields["expires"])
             now = int(self.clock())
             if created > now + 5 or expires <= now or not 0 < expires - created <= 300:
-                raise ProtocolError("Expired/future signature")
+                raise SignatureError("Expired/future signature")
             claimed_digest = headers.get("digest", headers.get("Digest"))
             if claimed_digest and claimed_digest != digest(body):
-                raise ProtocolError("Body digest mismatch")
+                raise SignatureError("Body digest mismatch")
             VerifyKey(base64.b64decode(entry["public_key"], validate=True)).verify(
                 signing_string(body, created, expires), base64.b64decode(fields["signature"], validate=True))
+        except SignatureError:
+            raise
         except (ValueError, TypeError, BadSignatureError) as exc:
-            raise ProtocolError("Invalid signature") from exc
+            raise SignatureError("Invalid signature") from exc
         self.seen = {k: expiry for k, expiry in self.seen.items() if expiry > now}
         replay_key = (expected_sender, fields["signature"])
         if replay_key in self.seen:
-            raise ProtocolError("Replayed signed request")
+            raise SignatureError("Replayed signed request")
         if len(self.seen) >= 10000:
-            raise ProtocolError("Replay cache capacity exceeded")
+            raise SignatureError("Replay cache capacity exceeded")
         self.seen[replay_key] = expires
+
+    def verify_gateway(self, body, headers, gateway):
+        """Check the signature a gateway adds when it forwards a request, if there is one."""
+        authorization = headers.get("x-gateway-authorization")
+        if not authorization:
+            return
+        try:
+            self.verify(body, {"Authorization": authorization}, gateway)
+        except SignatureError as error:
+            raise GatewaySignatureError(str(error)) from error
 
 
 async def signed_post(client, url, payload, identity):
