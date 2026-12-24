@@ -19,6 +19,7 @@ from app.core.config import settings
 from app.schemas.confirmations import ConfirmRequest
 from app.services.confirmation import confirm_initialized_order
 from protocol.contracts import ProtocolError
+from protocol.orders import set_order_state
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mock_providers"))
@@ -41,7 +42,7 @@ def _attempt_callback():
         "acceptedQuote": initialized["quote"]["price"],
     })
     confirmed = deepcopy(initialized)
-    confirmed["state"] = "CONFIRMED"
+    set_order_state(confirmed, "CONFIRMED")
     return attempt, {
         "context": {
             **init_callback["context"],
@@ -60,7 +61,7 @@ def _request(payload):
         "type": "http",
         "method": "POST",
         "scheme": "http",
-        "path": "/api/on_confirm",
+        "path": "/on_confirm",
         "headers": [(b"content-type", b"application/json")],
         "query_string": b"",
         "server": ("localhost", 8000),

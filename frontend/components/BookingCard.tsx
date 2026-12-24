@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import type { BookingRecord } from "@/lib/api";
-import { formatBookingDate, transportSchedule } from "@/lib/booking-dates";
+import { formatBookingDate, providerTimestamp, transportSchedule } from "@/lib/booking-dates";
 
 interface Props {
   booking: BookingRecord;
@@ -43,7 +43,7 @@ function scheduledAt(booking: BookingRecord): string {
     booking.display.date
     || booking.display.checkIn
     || booking.display.departure
-    || booking.order.fulfillments?.[0]?.start?.time?.timestamp
+    || providerTimestamp(booking, "start")
     || "",
   );
   if (!rawDate) return "";

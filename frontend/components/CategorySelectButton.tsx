@@ -14,6 +14,7 @@ import {
   type CategorySelectionResponse,
   type TravellerGender,
 } from "@/lib/api";
+import { providerOrderState } from "@/lib/beckn-order";
 
 type Category = "hotel" | "experience";
 
@@ -167,16 +168,16 @@ export default function CategorySelectButton({
       setError(result.confirm_error || "The provider could not confirm this order.");
     }
     if (result.provider_status) {
-      const providerOrder = result.provider_status.message?.order;
+      const providerState = providerOrderState(result.provider_status.message?.order);
       if (result.provider_status.error) {
         setProviderStatusText("Provider could not locate the order. The booking outcome remains unchanged and unknown.");
-      } else if (providerOrder?.state === "CONFIRMED" && result.confirm_state === "CONFIRMED") {
+      } else if (providerState === "CONFIRMED" && result.confirm_state === "CONFIRMED") {
         setProviderStatusText("Provider confirmation verified.");
-      } else if (providerOrder?.state === "CONFIRMED") {
+      } else if (providerState === "CONFIRMED") {
         setProviderStatusText("Provider reports confirmed, but the BAP booking remains unresolved.");
-      } else if (providerOrder?.state === "INITIALIZED" && ["CONFIRM_REQUESTED", "PENDING_PROVIDER"].includes(result.confirm_state ?? "")) {
+      } else if (providerState === "INITIALIZED" && ["CONFIRM_REQUESTED", "PENDING_PROVIDER"].includes(result.confirm_state ?? "")) {
         setProviderStatusText("Provider reports initialized; confirmation is still pending or unknown.");
-      } else if (providerOrder?.state === "INITIALIZED") {
+      } else if (providerState === "INITIALIZED") {
         setProviderStatusText("Provider reports initialized. Inventory is not reserved until confirmation.");
       }
     }

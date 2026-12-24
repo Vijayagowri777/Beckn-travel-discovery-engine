@@ -17,6 +17,7 @@ from app.services.journeys import JOURNEY_HEADER, parse_journey_id, record_searc
 from app.services.search_cache import SearchResult, search_cache, search_cache_key
 from app.services.search_session import (
     collect,
+    distinct_response_provider_ids,
     end_session,
     expected_provider_ids,
     set_expected_provider_ids,
@@ -26,7 +27,6 @@ from app.services.search_session import (
 )
 from protocol.contracts import ProtocolError, validate_message, require_ack
 from protocol.signing import signed_post
-import json
 
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
@@ -77,6 +77,7 @@ async def search(
     started_at = time.monotonic()
     journey_id = parse_journey_id(request.headers.get(JOURNEY_HEADER))
     # A cached search still gets its own transaction ID, so bookings never share one.
+    # Selecting an offer then sends its provider a search with this ID first.
     transaction_id = str(uuid.uuid4())
     key = search_cache_key(query)
     generation = search_cache.generation
@@ -140,9 +141,9 @@ async def _search_providers(
                 (time.monotonic() - started_at) * 1000,
             )
             require_ack(response)
-            gateway_provider_ids = json.loads(response.headers.get("X-TDE-Expected-Providers", "[]"))
-            if not isinstance(gateway_provider_ids, list) or not gateway_provider_ids:
-                raise ProtocolError("Gateway selected no providers")
+            gateway_provider_ids = discovery.expected_providers(response)
+            if gateway_provider_ids is None:
+                continue  # any registered provider may answer until the time is up
             # Only configured trusted mock BPPs can be expected callback senders.
             for subscriber in gateway_provider_ids:
                 request.app.state.beckn_identity.address(subscriber)
@@ -176,7 +177,9 @@ async def _search_providers(
             detail="Search providers did not respond in time. Please retry.",
         )
     offers = discovery.normalize(query, valid_responses, expected_ids)
-    provider_summary = summarize_providers(expected_ids, valid_responses)
+    provider_summary = summarize_providers(
+        expected_ids or distinct_response_provider_ids(valid_responses), valid_responses,
+    )
     return SearchResult(
         transport=offers if query.tab == "travel" else [],
         stays=offers if is_hotel else [],
@@ -228,6 +231,7 @@ async def _save_and_build_response(
             query=snapshot_query,
             offers=offers,
             journey_id=journey_id,
+            asked=frozenset() if cached else result.asked,
         )
     except PyMongoError as error:
         logger.exception(

@@ -23,6 +23,8 @@ class SearchResult:
     providers_expected: int
     providers_replied: int
     partial: bool
+    # Providers that got this search under its own transaction ID; None means all of them.
+    asked: frozenset[str] | None = None
     prices_checked_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 

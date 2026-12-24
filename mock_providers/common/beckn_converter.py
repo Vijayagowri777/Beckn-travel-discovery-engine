@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from common.booking_details import valid_lead_contact, valid_person_genders, valid_person_names
+from protocol.orders import ErrorCode, stop_city, stop_timestamp
 
 IST = timezone(timedelta(hours=5, minutes=30))
 EXTRA_FIELDS = ["bus_type", "train_number", "class", "flight_number", "cabin", "stops"]
@@ -14,7 +15,7 @@ def parse_search(payload: dict) -> tuple[str, str, date, int]:
         for stop in fulfillment["stops"]
     }
     start_stop = next((s for s in fulfillment["stops"] if s["type"] == "START"), {})
-    time_range = start_stop.get("time", {}).get("range", {}) or fulfillment.get("start", {}).get("time", {}).get("range", {})
+    time_range = start_stop.get("time", {}).get("range", {})
     start = time_range.get("start")
     travel_date = date.fromisoformat(start[:10]) if start else datetime.now(IST).date()
     requested_travellers = 1
@@ -149,30 +150,34 @@ def build_on_select(data: dict, request: dict) -> dict:
         "bpp_uri": provider["bpp_uri"],
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    if requested_provider_id != provider["id"] or service is None:
-        return {"context": context, "error": {"code": "30004", "message": "Selected service is unavailable."}}
+    if requested_provider_id != provider["id"]:
+        return {"context": context, "error": {"code": ErrorCode.PROVIDER_NOT_FOUND, "message": "Selected provider is unknown."}}
+    if service is None:
+        return {"context": context, "error": {"code": ErrorCode.ITEM_NOT_FOUND, "message": "Selected service is unavailable."}}
     if not isinstance(quantity, int) or quantity < 1 or quantity > service["seats_available"]:
-        return {"context": context, "error": {"code": "30005", "message": "Selected quantity is unavailable."}}
+        return {"context": context, "error": {"code": ErrorCode.QUANTITY_UNAVAILABLE, "message": "Selected quantity is unavailable."}}
     try:
-        travel_date = date.fromisoformat(order.get("fulfillment_date", request["context"]["timestamp"][:10]))
-    except (TypeError, ValueError):
-        return {"context": context, "error": {"code": "30005", "message": "Selected travel date is invalid."}}
+        departure = datetime.fromisoformat(stop_timestamp(order["fulfillments"][0], "START").replace("Z", "+00:00"))
+        travel_date = departure.astimezone(IST).date()
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return {"context": context, "error": {"code": ErrorCode.FULFILLMENT_UNAVAILABLE, "message": "Selected travel date is invalid."}}
     fulfillment = to_item(service, travel_date)["_fulfillment"]
     total = service["price"]["amount"] * quantity
     return {
         "context": context,
         "message": {"order": {
             "id": f"order-{request['context']['transaction_id'][:8]}-{request['context']['message_id'][:8]}-{item_id}",
-            "state": "SELECTED",
+            "type": "DRAFT",
             "provider": {"id": provider["id"], "descriptor": {"name": provider["name"]}},
             "items": [{
                 "id": item_id,
                 "descriptor": {"name": service["name"]},
-                "category_id": service["mode"],
-                "fulfillment": fulfillment,
+                "category_ids": [service["mode"]],
+                "fulfillment_ids": [fulfillment["id"]],
                 "price": {"currency": service["price"]["currency"], "value": f"{service['price']['amount']:.2f}"},
                 "quantity": {"selected": {"count": quantity}, "available": {"count": service["seats_available"]}},
             }],
+            "fulfillments": [fulfillment],
             "quote": {
                 "price": {"currency": service["price"]["currency"], "value": f"{total:.2f}"},
                 "ttl": "PT10M",
@@ -218,30 +223,26 @@ def build_on_init(data: dict, request: dict) -> dict:
         expired = expiry.tzinfo is None or datetime.now(timezone.utc) >= expiry
     except (AttributeError, ValueError):
         expired = True
+    if requested_provider_id != provider["id"]:
+        return {"context": context, "error": {"code": ErrorCode.PROVIDER_NOT_FOUND, "message": "Selected provider is unknown."}}
+    if service is None:
+        return {"context": context, "error": {"code": ErrorCode.ITEM_NOT_FOUND, "message": "Selection is no longer available."}}
+    if expired:
+        return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "The provider quote has expired."}}
     if (
-        requested_provider_id != provider["id"]
-        or service is None
-        or expired
-        or not isinstance(quantity, int)
+        not isinstance(quantity, int)
         or isinstance(quantity, bool)
         or quantity < 1
         or quantity > service["seats_available"]
     ):
-        return {"context": context, "error": {"code": "30005", "message": "Selection is no longer available."}}
+        return {"context": context, "error": {"code": ErrorCode.QUANTITY_UNAVAILABLE, "message": "Selection is no longer available."}}
     fulfillments = order.get("fulfillments")
     fulfillment = fulfillments[0] if isinstance(fulfillments, list) and len(fulfillments) == 1 else None
     try:
-        if "start" in fulfillment and "end" in fulfillment:
-            start = fulfillment["start"]
-            end = fulfillment["end"]
-        else:
-            stops = fulfillment["stops"]
-            start = next(stop for stop in stops if stop.get("type") == "START")
-            end = next(stop for stop in stops if stop.get("type") == "END")
-        start_location = start["location"]["descriptor"]["name"].strip().lower()
-        end_location = end["location"]["descriptor"]["name"].strip().lower()
-        start_timestamp = datetime.fromisoformat(start["time"]["timestamp"].replace("Z", "+00:00"))
-        end_timestamp = datetime.fromisoformat(end["time"]["timestamp"].replace("Z", "+00:00"))
+        start_location = stop_city(fulfillment, "START").strip().lower()
+        end_location = stop_city(fulfillment, "END").strip().lower()
+        start_timestamp = datetime.fromisoformat(stop_timestamp(fulfillment, "START").replace("Z", "+00:00"))
+        end_timestamp = datetime.fromisoformat(stop_timestamp(fulfillment, "END").replace("Z", "+00:00"))
         valid_fulfillment = (
             start_timestamp.tzinfo is not None
             and end_timestamp.tzinfo is not None
@@ -253,7 +254,7 @@ def build_on_init(data: dict, request: dict) -> dict:
     except (AttributeError, KeyError, TypeError, ValueError):
         valid_fulfillment = False
     if not valid_fulfillment:
-        return {"context": context, "error": {"code": "30005", "message": "Selected travel date or route is no longer valid."}}
+        return {"context": context, "error": {"code": ErrorCode.FULFILLMENT_UNAVAILABLE, "message": "Selected travel date or route is no longer valid."}}
     expected_price = service["price"]["amount"] * quantity
     requested_quote = order.get("quote")
     requested_quote = requested_quote if isinstance(requested_quote, dict) else {}
@@ -269,7 +270,7 @@ def build_on_init(data: dict, request: dict) -> dict:
         ):
             raise ValueError
     except (InvalidOperation, TypeError, ValueError):
-        return {"context": context, "error": {"code": "30006", "message": "Provider quote is invalid."}}
+        return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Provider quote is invalid."}}
     travellers = []
     for tag in requested_tags:
         descriptor = tag.get("descriptor") if isinstance(tag, dict) else None
@@ -295,9 +296,9 @@ def build_on_init(data: dict, request: dict) -> dict:
         and entry["descriptor"].get("code") == "GENDER"
     ]
     if not valid_person_names(names, quantity) or not valid_person_genders(genders, quantity):
-        return {"context": context, "error": {"code": "30005", "message": "Traveller details do not match selected quantity."}}
+        return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Traveller details do not match selected quantity."}}
     if not valid_lead_contact(billing):
-        return {"context": context, "error": {"code": "30005", "message": "Contact details are incomplete."}}
+        return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Contact details are incomplete."}}
     return {
         "context": context,
         "message": {"order": {
@@ -305,7 +306,7 @@ def build_on_init(data: dict, request: dict) -> dict:
                 f"order-{request['context']['transaction_id'][:8]}-"
                 f"{request['context']['message_id'][:8]}-{item_id}"
             ),
-            "state": "INITIALIZED",
+            "type": "DRAFT",
             "provider": {"id": provider["id"], "descriptor": {"name": provider["name"]}},
             "billing": billing,
             "fulfillments": order.get("fulfillments", []),

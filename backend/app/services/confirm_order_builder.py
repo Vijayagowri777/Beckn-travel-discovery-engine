@@ -13,7 +13,8 @@ def build_confirm(
     order: dict,
     accepted_quote: dict[str, str],
 ) -> dict:
-    confirmed_order = deepcopy(order)
+    confirmed_order = {**deepcopy(order), "type": "DEFAULT"}
+    confirmed_order.pop("state", None)  # not a Core field; only in bookings saved earlier
     tags = [
         tag for tag in confirmed_order.get("tags", [])
         if tag.get("descriptor", {}).get("code") != "TDE_PRICE_ACCEPTANCE"

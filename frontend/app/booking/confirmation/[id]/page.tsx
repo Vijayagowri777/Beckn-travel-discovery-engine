@@ -2,7 +2,7 @@ import Link from "next/link";
 import Navbar from "@/components/Navbar";
 import Footer from "@/components/Footer";
 import { ServerApiError, serverApiFetch } from "@/lib/serverApi";
-import { destinationArrivalDate, formatBookingDate, formatProviderDateTime } from "@/lib/booking-dates";
+import { destinationArrivalDate, formatBookingDate, formatProviderDateTime, providerTimestamp } from "@/lib/booking-dates";
 import type { BookingRecord } from "@/lib/api";
 
 interface Props {
@@ -26,9 +26,8 @@ function displayDate(booking: BookingRecord): string {
 }
 
 function displaySchedule(booking: BookingRecord): string {
-  const fulfillment = booking.order.fulfillments?.[0];
-  const startTimestamp = fulfillment?.start?.time?.timestamp;
-  const endTimestamp = fulfillment?.end?.time?.timestamp;
+  const startTimestamp = providerTimestamp(booking, "start");
+  const endTimestamp = providerTimestamp(booking, "end");
   if (booking.kind === "transport") {
     const actualSchedule = [
       startTimestamp ? formatProviderDateTime(startTimestamp) : "",

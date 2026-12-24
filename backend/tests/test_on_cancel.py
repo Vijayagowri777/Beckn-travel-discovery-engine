@@ -18,6 +18,7 @@ from app.core.config import settings
 from app.schemas.confirmations import CancelRequest
 from app.services import booking_cancellation
 from protocol.contracts import ProtocolError
+from protocol.orders import set_order_state
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mock_providers"))
@@ -27,7 +28,7 @@ from test_on_init import _attempt_and_callback  # noqa: E402
 def _attempt_and_cancel_callback():
     attempt, init_callback = _attempt_and_callback()
     confirmed = deepcopy(init_callback["message"]["order"])
-    confirmed["state"] = "CONFIRMED"
+    set_order_state(confirmed, "CONFIRMED")
     message_id = str(uuid4())
     attempt.update({
         "kind": "transport",
@@ -51,7 +52,7 @@ def _attempt_and_cancel_callback():
         "requestedQuantity": confirmed["items"][0]["quantity"]["selected"]["count"],
     })
     cancelled = deepcopy(confirmed)
-    cancelled.update({"state": "CANCELLED", "status": "CANCELLED"})
+    set_order_state(cancelled, "CANCELLED")
     cancelled["cancellation"] = {
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "cancelled_by": "CONSUMER",
@@ -73,7 +74,7 @@ def _attempt_and_cancel_callback():
     return attempt, callback
 
 
-def _request(payload, path="/api/on_cancel"):
+def _request(payload, path="/on_cancel"):
     body = json.dumps(payload).encode()
     scope = {
         "type": "http",
@@ -189,7 +190,7 @@ class CancellationRequestTests(unittest.IsolatedAsyncioTestCase):
         repository.begin_cancel.side_effect = persist
         repository.claim_cancel_dispatch.return_value = claimed
         callback_future = asyncio.get_running_loop().create_future()
-        callback_future.set_result({"message": {"order": {"state": "CANCELLED"}}})
+        callback_future.set_result({"message": {"order": {"status": "CANCELLED"}}})
         request = _request({})
         request.app.state.http_client = object()
         request.app.state.beckn_identity.address.return_value = "http://trusted-bpp"

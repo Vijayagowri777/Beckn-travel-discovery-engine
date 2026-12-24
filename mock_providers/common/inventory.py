@@ -3,6 +3,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from common.order_store import read_inventory
+from protocol.orders import find_stop, stop_city, stop_timestamp
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -25,31 +26,21 @@ def _search_dates(request: dict[str, Any], kind: str) -> tuple[date, date | None
         return parse_search(request)[2], None
     intent = request.get("message", {}).get("intent", {})
     fulfillment = intent.get("fulfillment", {})
-    start = fulfillment.get("start", {}).get("time", {}).get("range", {}).get("start")
     if kind == "hotel":
-        end = fulfillment.get("end", {}).get("time", {}).get("range", {}).get("end")
+        start, end = stop_timestamp(fulfillment, "START"), stop_timestamp(fulfillment, "END")
     else:
-        end = None
+        start, end = find_stop(fulfillment, "START").get("time", {}).get("range", {}).get("start"), None
     return date.fromisoformat(start[:10]), date.fromisoformat(end[:10]) if end else None
 
 
 def _order_dates(request: dict[str, Any], kind: str) -> tuple[date, date | None]:
     order = request.get("message", {}).get("order", {})
-    if kind == "transport":
-        explicit = order.get("fulfillment_date")
-        if explicit:
-            return date.fromisoformat(explicit[:10]), None
     if kind == "hotel":
         tags = _tag_map(order.get("tags", []), "TDE_HOTEL_BOOKING")
         return date.fromisoformat(tags["CHECK_IN"]), date.fromisoformat(tags["CHECK_OUT"])
-    fulfillments = order.get("fulfillments", [])
-    start = fulfillments[0].get("start", {}).get("time", {}).get("timestamp")
-    if not start and fulfillments:
-        start = next(
-            stop.get("time", {}).get("timestamp")
-            for stop in fulfillments[0].get("stops", [])
-            if stop.get("type") == "START"
-        )
+    start = stop_timestamp(next(iter(order.get("fulfillments") or []), None), "START")
+    if not start:
+        raise ValueError("The order has no start time.")
     moment = datetime.fromisoformat(start.replace("Z", "+00:00"))
     return moment.astimezone(IST).date(), None
 
@@ -118,11 +109,7 @@ def with_current_inventory(
     elif kind == "hotel":
         intent = request.get("message", {}).get("intent", {})
         fulfillment = intent.get("fulfillment", {})
-        destination = (
-            fulfillment.get("location", {}).get("descriptor", {}).get("name", "")
-            if isinstance(fulfillment, dict)
-            else ""
-        )
+        destination = stop_city(fulfillment, "START") or ""
         tags = {
             tag.get("descriptor", {}).get("code"): tag
             for tag in intent.get("tags", [])
@@ -193,14 +180,9 @@ def confirmation_requirements(
             entry for entry in data["services"] if entry["service_id"] == item["id"]
         )
         fulfillment = order.get("fulfillments", [{}])[0]
-        start = fulfillment.get("start", {})
-        timestamp = start.get("time", {}).get("timestamp")
+        timestamp = stop_timestamp(fulfillment, "START")
         if not timestamp:
-            timestamp = next(
-                stop["time"]["timestamp"]
-                for stop in fulfillment.get("stops", [])
-                if stop.get("type") == "START"
-            )
+            raise ValueError("Transport departure time is missing.")
         service_date = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(IST).date()
         if service_date < datetime.now(IST).date():
             raise ValueError("Transport departure date has passed.")
@@ -236,7 +218,7 @@ def confirmation_requirements(
         entry for entry in data["experiences"] if entry["experience_id"] == item["id"]
     )
     fulfillment = order.get("fulfillments", [{}])[0]
-    timestamp = fulfillment.get("start", {}).get("time", {}).get("timestamp")
+    timestamp = stop_timestamp(fulfillment, "START")
     if not timestamp:
         raise ValueError("Experience time slot is missing.")
     service_date = datetime.fromisoformat(timestamp.replace("Z", "+00:00")).astimezone(IST).date()

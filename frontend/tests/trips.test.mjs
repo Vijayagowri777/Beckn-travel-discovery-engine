@@ -232,8 +232,10 @@ test("trip browser helpers retain useful backend errors and HTTP status", async 
 });
 
 test("trip itinerary handles missing times, overnight dates, and activity-only overlaps", async () => {
-  const bookingDatesUrl = await transpileTypeScriptModule(resolve(frontendRoot, "lib/booking-dates.ts"));
+  const becknOrder = ['"./beckn-order"', JSON.stringify(await transpileTypeScriptModule(resolve(frontendRoot, "lib/beckn-order.ts")))];
+  const bookingDatesUrl = await transpileTypeScriptModule(resolve(frontendRoot, "lib/booking-dates.ts"), [becknOrder]);
   const { buildTimeline } = await loadTypeScriptModule(resolve(frontendRoot, "lib/trip-itinerary.ts"), [
+    becknOrder,
     ['"./booking-dates"', JSON.stringify(bookingDatesUrl)],
   ]);
   const trip = {
@@ -262,8 +264,10 @@ test("trip itinerary handles missing times, overnight dates, and activity-only o
         cancellation_policy: "",
         order: start && end ? {
           fulfillments: [{
-            start: { time: { timestamp: start } },
-            end: { time: { timestamp: end } },
+            stops: [
+              { type: "START", time: { timestamp: start } },
+              { type: "END", time: { timestamp: end } },
+            ],
           }],
         } : {},
       },
@@ -335,4 +339,19 @@ test("trip itinerary handles missing times, overnight dates, and activity-only o
     buildTimeline(missingDateTrip).map((item) => item.bookingId),
     ["missing-earlier", "missing-later"],
   );
+});
+
+test("provider orders are read in the Beckn 1.1.0 form and in the form saved by earlier versions", async () => {
+  const { stopTimestamp, providerOrderState } = await import(
+    await transpileTypeScriptModule(resolve(frontendRoot, "lib/beckn-order.ts")));
+  const time = { timestamp: "2026-11-06T22:00:00+05:30" };
+  assert.equal(stopTimestamp({ stops: [{ type: "START", time }] }, "start"), time.timestamp);
+  assert.equal(stopTimestamp({ start: { time } }, "start"), time.timestamp);
+  assert.equal(stopTimestamp({ stops: [{ type: "START", time }] }, "end"), "");
+  assert.equal(stopTimestamp(undefined, "end"), "");
+  assert.equal(providerOrderState({ type: "DRAFT" }), "INITIALIZED");
+  assert.equal(providerOrderState({ type: "DEFAULT", status: "ACTIVE" }), "CONFIRMED");
+  assert.equal(providerOrderState({ type: "DEFAULT", status: "CANCELLED" }), "CANCELLED");
+  assert.equal(providerOrderState({ state: "CONFIRMED" }), "CONFIRMED");
+  assert.equal(providerOrderState(undefined), "");
 });

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from common.beckn_converter import build_on_init, build_on_select
+from common.beckn_converter import build_on_init, build_on_select, to_item
 from common.beckn_converter import build_on_search as build_transport_on_search
 from common.cancellation import build_on_cancel
 from common.confirmation import build_on_confirm
@@ -38,6 +38,7 @@ from mock_hotel.hotel_converter import (
     build_hotel_on_select,
 )
 from protocol.contracts import prepare_order_validation, validate_message
+from protocol.orders import find_stop
 
 
 ROOT = Path(__file__).parents[1]
@@ -84,7 +85,7 @@ def _transport_orders(data, transaction_id):
         "message": {"order": {
             "provider": {"id": provider["id"]},
             "items": [{"id": service["service_id"], "quantity": {"selected": {"count": 1}}}],
-            "fulfillment_date": travel_date,
+            "fulfillments": [to_item(service, FUTURE)["_fulfillment"]],
         }},
     }
     selected = build_on_select(data, selection)["message"]["order"]
@@ -94,7 +95,7 @@ def _transport_orders(data, transaction_id):
         "message": {"order": {
             "provider": selected["provider"],
             "items": selected["items"],
-            "fulfillments": [selected["items"][0]["fulfillment"]],
+            "fulfillments": selected["fulfillments"],
             "quote": selected["quote"],
             "billing": {"name": "Test Traveller", "email": "test@example.test", "phone": "+12345678901"},
             "tags": [
@@ -116,9 +117,13 @@ def _hotel_orders(data, transaction_id):
         "context": {"transaction_id": transaction_id, "bap_uri": BAP_URI},
         "message": {"intent": {
             "fulfillment": {
-                "location": {"descriptor": {"name": "Hyderabad"}},
-                "start": {"time": {"range": {"start": f"{FUTURE.isoformat()}T00:00:00Z"}}},
-                "end": {"time": {"range": {"end": f"{(FUTURE + timedelta(days=2)).isoformat()}T00:00:00Z"}}},
+                "type": "STAY",
+                "stops": [
+                    {"type": "START", "location": {"descriptor": {"name": "Hyderabad"}},
+                     "time": {"timestamp": f"{FUTURE.isoformat()}T00:00:00Z"}},
+                    {"type": "END", "location": {"descriptor": {"name": "Hyderabad"}},
+                     "time": {"timestamp": f"{(FUTURE + timedelta(days=2)).isoformat()}T00:00:00Z"}},
+                ],
             },
             "tags": [
                 {"descriptor": {"code": "ROOMS"}, "list": [{"descriptor": {"code": "COUNT"}, "value": "1"}]},
@@ -187,8 +192,11 @@ def _experience_orders(data, transaction_id):
         "message": {"intent": {
             "fulfillment": {
                 "type": "EXPERIENCE",
-                "location": {"descriptor": {"name": "Hyderabad"}},
-                "start": {"time": {"range": {"start": f"{FUTURE.isoformat()}T00:00:00Z", "end": f"{FUTURE.isoformat()}T23:59:59Z"}}},
+                "stops": [{
+                    "type": "START",
+                    "location": {"descriptor": {"name": "Hyderabad"}},
+                    "time": {"range": {"start": f"{FUTURE.isoformat()}T00:00:00Z", "end": f"{FUTURE.isoformat()}T23:59:59Z"}},
+                }],
             },
             "tags": [{"descriptor": {"code": "NUM_PARTICIPANTS"}, "list": [{"descriptor": {"code": "COUNT"}, "value": "2"}]}],
         }},
@@ -279,7 +287,7 @@ class ProviderConfirmationTests(unittest.TestCase):
         )
         self.assertNotIn("error", first)
         validate_message(first, "on_confirm")
-        self.assertEqual(first["message"]["order"]["state"], "CONFIRMED")
+        self.assertEqual(first["message"]["order"]["status"], "ACTIVE")
         self.assertEqual(first["context"]["message_id"], confirm_message_id)
         return order, first
 
@@ -353,9 +361,13 @@ class ProviderConfirmationTests(unittest.TestCase):
                         "context": {"action": "search", "transaction_id": str(uuid4()), "bap_uri": BAP_URI},
                         "message": {"intent": {
                             "fulfillment": {
-                                "location": {"descriptor": {"name": criteria["destination"]}},
-                                "start": {"time": {"range": {"start": f"{criteria['check_in']}T00:00:00Z"}}},
-                                "end": {"time": {"range": {"end": f"{criteria['check_out']}T00:00:00Z"}}},
+                                "type": "STAY",
+                                "stops": [
+                                    {"type": "START", "location": {"descriptor": {"name": criteria["destination"]}},
+                                     "time": {"timestamp": f"{criteria['check_in']}T00:00:00Z"}},
+                                    {"type": "END", "location": {"descriptor": {"name": criteria["destination"]}},
+                                     "time": {"timestamp": f"{criteria['check_out']}T00:00:00Z"}},
+                                ],
                             },
                             "tags": [
                                 {"descriptor": {"code": "ROOMS"}, "list": [{"descriptor": {"code": "COUNT"}, "value": "1"}]},
@@ -382,8 +394,11 @@ class ProviderConfirmationTests(unittest.TestCase):
                         "message": {"intent": {
                             "fulfillment": {
                                 "type": "EXPERIENCE",
-                                "location": {"descriptor": {"name": criteria["destination"]}},
-                                "start": {"time": {"range": {"start": f"{criteria['date']}T00:00:00Z", "end": f"{criteria['date']}T23:59:59Z"}}},
+                                "stops": [{
+                                    "type": "START",
+                                    "location": {"descriptor": {"name": criteria["destination"]}},
+                                    "time": {"range": {"start": f"{criteria['date']}T00:00:00Z", "end": f"{criteria['date']}T23:59:59Z"}},
+                                }],
                             },
                             "tags": [{"descriptor": {"code": "NUM_PARTICIPANTS"},
                                       "list": [{"descriptor": {"code": "COUNT"}, "value": "2"}]}],
@@ -743,12 +758,7 @@ class ProviderConfirmationTests(unittest.TestCase):
                         else:
                             fulfillment = persisted["fulfillments"][0]
                             timestamp = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat().replace("+00:00", "Z")
-                            start = fulfillment.get("start", {}).get("time")
-                            if start is not None:
-                                start["timestamp"] = timestamp
-                            else:
-                                start_stop = next(stop for stop in fulfillment["stops"] if stop.get("type") == "START")
-                                start_stop["time"]["timestamp"] = timestamp
+                            find_stop(fulfillment, "START")["time"]["timestamp"] = timestamp
                         with closing(_connect(provider_id)) as database:
                             database.execute(
                                 "UPDATE provider_orders SET order_json = ? WHERE order_id = ?",
@@ -796,7 +806,7 @@ class ProviderConfirmationTests(unittest.TestCase):
                         with ThreadPoolExecutor(max_workers=2) as pool:
                             callbacks = list(pool.map(cancel, (str(uuid4()), str(uuid4()))))
                         self.assertTrue(all("error" not in callback for callback in callbacks))
-                        self.assertEqual(callbacks[0]["message"]["order"]["state"], "CANCELLED")
+                        self.assertNotIn("state", callbacks[0]["message"]["order"])
                         self.assertEqual(callbacks[0]["message"]["order"]["status"], "CANCELLED")
                         self.assertEqual(get_order_owner(provider_id, order["id"])[2], "CANCELLED")
                         for resource_key, capacity in allocation:
@@ -807,7 +817,7 @@ class ProviderConfirmationTests(unittest.TestCase):
                         }
                         status_callback = build_on_status(data, status_request)
                         validate_message(status_callback, "on_status")
-                        self.assertEqual(status_callback["message"]["order"]["state"], "CANCELLED")
+                        self.assertEqual(status_callback["message"]["order"]["status"], "CANCELLED")
                         self.assertEqual(status_callback["message"]["order"]["cancellation"]["cancelled_by"], "CONSUMER")
 
     def test_status_unknown_order_is_a_schema_valid_error(self):

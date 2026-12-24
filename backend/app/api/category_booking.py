@@ -28,6 +28,7 @@ from app.services.confirmation import confirm_initialized_order
 from app.services.booking_status import refresh_booking_status
 from app.services.price_check import search_total
 from app.services.selection_session import discard, start
+from app.services.transaction_search import open_transaction
 from protocol.contracts import ProtocolError, require_ack, validate_message
 from protocol.signing import signed_post
 
@@ -173,6 +174,7 @@ async def select_category_offer(
     validate_message(message, "select")
     callback_future = start(transaction_id, attempt["messageId"])
     try:
+        await open_transaction(request.app, kind=category, snapshot=snapshot, provider_uri=trusted_uri)
         response = await signed_post(
             request.app.state.http_client,
             trusted_uri + "/select",

@@ -16,6 +16,7 @@ from app.api import on_init as callback_module
 from app.api import selection as selection_module
 from app.schemas.selections import TransportInitRequest
 from app.services.beckn_order_builder import build_transport_init, build_transport_select
+from bus_offer import bus_fulfillment
 from common.beckn_converter import build_on_init, build_on_select
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,9 +33,8 @@ def _attempt_and_callback():
         message_id=str(uuid4()),
         provider=provider,
         item={"id": "BUS-001", "provider_id": data["provider"]["id"]},
-        fulfillment={},
+        fulfillment=bus_fulfillment(data, datetime.now(timezone.utc).date() + timedelta(days=1)),
         quantity=1,
-        travel_date=(datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat(),
     )
     selected = build_on_select(data, select_request)["message"]["order"]
     details = {
@@ -49,7 +49,7 @@ def _attempt_and_callback():
         item={"id": "BUS-001", "provider_id": data["provider"]["id"]},
         quantity=1,
         quote=selected["quote"],
-        fulfillment=selected["items"][0]["fulfillment"],
+        fulfillment=selected["fulfillments"][0],
         details=details,
         quote_expires_at="2099-01-01T00:00:00Z",
     )
@@ -74,7 +74,7 @@ def _request(payload):
         "type": "http",
         "method": "POST",
         "scheme": "http",
-        "path": "/api/on_init",
+        "path": "/on_init",
         "headers": [(b"content-type", b"application/json")],
         "query_string": b"",
         "server": ("localhost", 8000),
@@ -128,7 +128,7 @@ class OnInitCallbackTests(unittest.IsolatedAsyncioTestCase):
         attempt, callback = _attempt_and_callback()
         callback = {
             "context": callback["context"],
-            "error": {"code": "30005", "message": "No availability."},
+            "error": {"code": "40002", "message": "No availability."},
         }
         repository = AsyncMock()
         repository.get_for_callback.return_value = attempt

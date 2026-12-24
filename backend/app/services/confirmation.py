@@ -19,6 +19,7 @@ from app.services.confirm_order_builder import build_confirm
 from app.services.price_check import search_total
 from app.services.selection_session import discard, start
 from protocol.contracts import ProtocolError, require_ack, validate_message
+from protocol.orders import order_state
 from protocol.signing import signed_post
 
 logger = logging.getLogger(__name__)
@@ -96,7 +97,7 @@ async def confirm_initialized_order(
     if not isinstance(expiry, datetime) or _utc(expiry) <= datetime.now(timezone.utc):
         raise HTTPException(status_code=409, detail="The initialized provider quote has expired.")
     order = attempt.get("providerOrder")
-    if not isinstance(order, dict) or order.get("state") != "INITIALIZED":
+    if not isinstance(order, dict) or order_state(order) != "INITIALIZED":
         raise HTTPException(status_code=409, detail="The initialized provider order is invalid.")
     accepted_quote = payload.accepted_quote.model_dump()
     if not _same_price(

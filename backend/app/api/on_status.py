@@ -1,6 +1,5 @@
 import json
 import logging
-from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Request
@@ -12,8 +11,10 @@ from app.repositories.transport_selections import TransportSelectionRepository
 from app.services.booking_validation import validate_cancelled_order, validate_confirmed_order
 from app.services.selection_session import finish
 from protocol.contracts import ProtocolError, ack, validate_message
+from protocol.orders import order_state
+from protocol.responses import reject
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -36,7 +37,7 @@ def _same_price(left: dict, right: dict) -> bool:
 
 def _validate_status_order(attempt: dict, order: dict) -> None:
     initialized = attempt.get("providerOrder", {})
-    if order.get("state") == "CANCELLED":
+    if order_state(order) == "CANCELLED":
         if attempt.get("cancelState") not in {
             "CANCEL_REQUESTED",
             "PENDING_PROVIDER",
@@ -56,7 +57,7 @@ def _validate_status_order(attempt: dict, order: dict) -> None:
         return
     if (
         order.get("id") != initialized.get("id")
-        or order.get("state") not in {"INITIALIZED", "CONFIRMED"}
+        or order_state(order) not in {"INITIALIZED", "CONFIRMED"}
         or order.get("provider", {}).get("id") != attempt.get("item", {}).get("provider_id")
         or order.get("items") != initialized.get("items")
         or order.get("fulfillments") != initialized.get("fulfillments")
@@ -73,13 +74,10 @@ def _validate_status_order(attempt: dict, order: dict) -> None:
             != attempt.get("requestedQuantity")
     ):
         raise ProtocolError("Provider status item or quantity mismatch.")
-    if order["state"] == "CONFIRMED":
+    if order_state(order) == "CONFIRMED":
         validate_confirmed_order(attempt, order)
-    else:
-        expected = deepcopy(initialized)
-        expected["state"] = "INITIALIZED"
-        if order != expected:
-            raise ProtocolError("Provider initialized status changed booking details.")
+    elif order != initialized:
+        raise ProtocolError("Provider initialized status changed booking details.")
 
 
 @router.post("/on_status")
@@ -103,7 +101,7 @@ async def on_status(request: Request):
             context.get("transaction_id", "unknown"),
             context.get("message_id", "unknown"),
         )
-        return JSONResponse(ack("Invalid, untrusted or expired status callback"), status_code=400)
+        return reject(error, "Invalid, untrusted or expired status callback", request.app.state.beckn_identity)
 
     context = payload["context"]
     if context.get("bap_id") != settings.bap_id or context.get("bap_uri") != settings.bap_uri:
@@ -153,7 +151,7 @@ async def on_status(request: Request):
     if not (
         attempt.get("cancelState") == "CANCELLED"
         and order is not None
-        and order.get("state") != "CANCELLED"
+        and order_state(order) != "CANCELLED"
     ):
         repository_latest = await repository.update_latest_status(
             selection_id=attempt["selectionId"],
@@ -164,7 +162,7 @@ async def on_status(request: Request):
     if (
         not is_error
         and order is not None
-        and order.get("state") == "CONFIRMED"
+        and order_state(order) == "CONFIRMED"
         and attempt.get("cancelState") != "CANCELLED"
         and attempt.get("confirmState") in {"CONFIRM_REQUESTED", "PENDING_PROVIDER"}
     ):
@@ -186,7 +184,7 @@ async def on_status(request: Request):
     if (
         not is_error
         and order is not None
-        and order.get("state") == "CANCELLED"
+        and order_state(order) == "CANCELLED"
         and attempt.get("cancelState") != "CANCELLED"
     ):
         reconciled = await repository.update_cancel(
@@ -208,7 +206,7 @@ async def on_status(request: Request):
     finish(context["transaction_id"], context["message_id"], payload)
     logger.info(
         "on_status persisted state=%s transaction_id=%s message_id=%s selection_id=%s latest=%s",
-        order.get("state") if order else "UNKNOWN",
+        order_state(order) if order else "UNKNOWN",
         context["transaction_id"],
         context["message_id"],
         attempt["selectionId"],

@@ -38,18 +38,13 @@ app = FastAPI(title="Travel Discovery BAP",lifespan=lifespan)
 from app.api.search import router as search_router
 app.include_router(search_router)
 
-from app.api.on_search import router as on_search_router
-app.include_router(on_search_router)
-from app.api.on_select import router as on_select_router
-app.include_router(on_select_router)
-from app.api.on_init import router as on_init_router
-app.include_router(on_init_router)
-from app.api.on_confirm import router as on_confirm_router
-app.include_router(on_confirm_router)
-from app.api.on_status import router as on_status_router
-app.include_router(on_status_router)
-from app.api.on_cancel import router as on_cancel_router
-app.include_router(on_cancel_router)
+from app.api import on_cancel, on_confirm, on_init, on_search, on_select, on_status
+for callback in (on_search, on_select, on_init, on_confirm, on_status, on_cancel):
+    # Beckn providers call back at bap_uri/on_search and so on.
+    app.include_router(callback.router)
+    # The address used by earlier versions of this project's providers.
+    app.include_router(callback.router, prefix="/api", include_in_schema=False)
+
 from app.api.selection import router as selection_router
 app.include_router(selection_router)
 

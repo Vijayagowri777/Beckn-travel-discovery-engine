@@ -11,8 +11,10 @@ from app.repositories.transport_selections import TransportSelectionRepository
 from app.services.price_check import price_changed
 from app.services.selection_session import finish
 from protocol.contracts import ProtocolError, ack, validate_message
+from protocol.orders import order_state
+from protocol.responses import reject
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 
 
 @router.post("/on_init")
@@ -24,8 +26,8 @@ async def on_init(request: Request):
         identity = request.app.state.beckn_identity
         identity.verify(body, request.headers, payload["context"]["bpp_id"])
         identity.check_address(payload["context"]["bpp_id"], payload["context"]["bpp_uri"])
-    except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-        return JSONResponse(ack("Invalid, untrusted or expired initialization callback"), status_code=400)
+    except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+        return reject(error, "Invalid, untrusted or expired initialization callback", request.app.state.beckn_identity)
 
     context = payload["context"]
     repository = TransportSelectionRepository(get_db())
@@ -53,7 +55,7 @@ async def on_init(request: Request):
     order = payload.get("message", {}).get("order", {})
     if not order.get("id"):
         return JSONResponse(ack("Initialization order id is missing"), status_code=400)
-    if attempt.get("kind") in {"hotel", "experience"} and order.get("state") != "INITIALIZED":
+    if attempt.get("kind") in {"hotel", "experience"} and order_state(order) != "INITIALIZED":
         return JSONResponse(ack("Provider order is not initialized"), status_code=400)
     if order.get("provider", {}).get("id") != attempt["item"]["provider_id"]:
         return JSONResponse(ack("Initialization provider mismatch"), status_code=400)

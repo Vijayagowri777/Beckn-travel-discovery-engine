@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import JSONResponse
 import common  # initializes shared protocol import path
 from protocol.contracts import ProtocolError, validate_message, ack, require_ack, prepare_discovery_validation
+from protocol.responses import reject
 from protocol.signing import Identity
 
 logging.basicConfig(level=logging.INFO)
@@ -31,7 +32,7 @@ app = FastAPI(title="Mock Beckn Gateway", lifespan=lifespan)
 PROVIDERS = json.loads((Path(__file__).parent / "providers.json").read_text())
 
 
-# detect_category is the routing. Since we removed intent.category, the gateway looks at the shape of the message: START and END stops mean transport. <= is a set check for "both of these are present". Anything unrecognised gets a NACK, which is Beckn's "I can't handle this".
+# detect_category is the routing. Since we removed intent.category, the gateway looks at the fulfillment: type STAY means hotel, EXPERIENCE means experience, and any other START and END stops mean transport. <= is a set check for "both of these are present". Anything unrecognised gets a NACK, which is Beckn's "I can't handle this".
 # payload: dict accepts any JSON. The gateway shouldn't reject a message just because it doesn't know every field.
 # BackgroundTasks runs work after the response has been sent. That's how the gateway ACKs immediately and forwards afterwards, as real Beckn gateways do.
 # asyncio.gather sends to all providers at the same time, not one after another. If it were sequential, a slow provider would delay the others, and our 3-second window would suffer.
@@ -40,25 +41,13 @@ PROVIDERS = json.loads((Path(__file__).parent / "providers.json").read_text())
 
 
 def detect_category(payload: dict) -> str | None:
-    intent = payload.get("message", {}).get("intent", {})
-    stops = intent.get("fulfillment", {}).get("stops", [])
-    stop_types = {stop.get("type") for stop in stops}
-    if {"START", "END"} <= stop_types:
-        return "transport"
-    fulfillment = intent.get("fulfillment", {})
-    if (
-        fulfillment.get("type") == "STAY"
-        and fulfillment.get("location", {}).get("descriptor", {}).get("name")
-        and fulfillment.get("start", {}).get("time", {}).get("range", {}).get("start")
-        and fulfillment.get("end", {}).get("time", {}).get("range", {}).get("end")
-    ):
+    fulfillment = payload.get("message", {}).get("intent", {}).get("fulfillment", {})
+    if fulfillment.get("type") == "STAY":
         return "hotel"
-    if (
-        fulfillment.get("type") == "EXPERIENCE"
-        and fulfillment.get("location", {}).get("descriptor", {}).get("name")
-        and fulfillment.get("start", {}).get("time", {}).get("range", {}).get("start")
-    ):
+    if fulfillment.get("type") == "EXPERIENCE":
         return "experience"
+    if {"START", "END"} <= {stop.get("type") for stop in fulfillment.get("stops", [])}:
+        return "transport"
     return None
 
 
@@ -113,8 +102,8 @@ async def search(request: Request, background_tasks: BackgroundTasks):
         identity = app.state.beckn_identity
         identity.verify(raw_body, request.headers, payload["context"]["bap_id"])
         identity.check_address(payload["context"]["bap_id"], payload["context"]["bap_uri"])
-    except (ProtocolError, ValueError, TypeError, AttributeError, KeyError):
-        return JSONResponse(ack("Invalid or unauthenticated search"), status_code=400)
+    except (ProtocolError, ValueError, TypeError, AttributeError, KeyError) as error:
+        return reject(error, "Invalid or unauthenticated search", app.state.beckn_identity)
     started_at = time.monotonic()
     transaction_id = payload.get("context", {}).get("transaction_id")
     category = detect_category(payload)
@@ -133,6 +122,7 @@ async def search(request: Request, background_tasks: BackgroundTasks):
         body,
         (time.monotonic() - started_at) * 1000,
     )
+    # Not part of Beckn: lets our BAP stop waiting once everyone has replied. It works without it.
     return JSONResponse(body, headers={"X-TDE-Expected-Providers": json.dumps([p["bpp_id"] for p in targets])})
 
 

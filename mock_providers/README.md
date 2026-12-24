@@ -67,7 +67,7 @@ provider connection failure does not cancel requests to healthy providers.
 
 The hotel provider accepts a hotel intent containing `to` as the destination,
 `check_in`, `check_out`, `rooms`, and `guests`. It returns an asynchronous
-`POST /api/on_search` callback using the same Beckn envelope as transport:
+`POST /on_search` callback using the same Beckn envelope as transport:
 `context.transaction_id` is copied for correlation, `context.action` is
 `on_search`, and `message.catalog.providers[0].items` contains one item per
 eligible room type. Each item includes a provider/property/room-scoped ID,

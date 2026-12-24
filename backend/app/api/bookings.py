@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.dependencies.auth import get_current_user
 from app.repositories.transport_selections import TransportSelectionRepository
 from app.services.booking_cancellation import CANCELLATION_POLICY
+from protocol.orders import stop_timestamp
 
 router = APIRouter(prefix="/api/bookings", tags=["bookings"])
 
@@ -57,12 +58,10 @@ def serialize_booking(attempt: dict[str, Any]) -> dict[str, Any]:
         display.setdefault("date", criteria.get("date"))
         fulfillment = (order.get("fulfillments") or [{}])[0]
         for edge, date_key, time_key in (
-            ("start", "departureDate", "departure"),
-            ("end", "arrivalDate", "arrival"),
+            ("START", "departureDate", "departure"),
+            ("END", "arrivalDate", "arrival"),
         ):
-            point = fulfillment.get(edge) if isinstance(fulfillment, dict) else None
-            time = point.get("time") if isinstance(point, dict) else None
-            timestamp = time.get("timestamp") if isinstance(time, dict) else None
+            timestamp = stop_timestamp(fulfillment, edge)
             if not isinstance(timestamp, str):
                 continue
             try:

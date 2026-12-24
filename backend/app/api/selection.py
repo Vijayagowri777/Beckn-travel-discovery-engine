@@ -23,6 +23,7 @@ from app.services.confirmation import confirm_initialized_order
 from app.services.booking_status import refresh_booking_status
 from app.services.price_check import price_changed as has_price_changed, search_total
 from app.services.selection_session import discard, finish, start
+from app.services.transaction_search import open_transaction
 from protocol.contracts import ProtocolError, prepare_order_validation, require_ack, validate_message
 from protocol.signing import signed_post
 
@@ -155,11 +156,11 @@ async def select_transport(
         item=attempt["item"],
         fulfillment=attempt["fulfillment"],
         quantity=payload.quantity,
-        travel_date=snapshot["query"]["date"],
     )
     validate_message(message, "select")
     callback_future = start(transaction_id, message_id)
     try:
+        await open_transaction(request.app, kind="transport", snapshot=snapshot, provider_uri=trusted_uri)
         response = await signed_post(request.app.state.http_client, trusted_uri + "/select", message, request.app.state.beckn_identity)
         require_ack(response)
         logger.info(

@@ -1,6 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+from protocol.orders import stop_timestamp
+
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -44,8 +46,8 @@ def normalize_experience_callbacks(
                     available_count = int(available)
                 except (TypeError, ValueError):
                     available_count = 0
-                start = fulfillment.get("start", {}).get("time", {}).get("timestamp", "")
-                end = fulfillment.get("end", {}).get("time", {}).get("timestamp", "")
+                start = stop_timestamp(fulfillment, "START") or ""
+                end = stop_timestamp(fulfillment, "END") or ""
                 images = next(
                     (tag.get("list", []) for tag in item.get("tags", [])
                      if tag.get("descriptor", {}).get("code") == "IMAGES"),

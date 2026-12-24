@@ -2,6 +2,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from common.booking_details import valid_lead_contact, valid_person_ages, valid_person_genders, valid_person_names
+from protocol.orders import ErrorCode, find_stop, stop_city, stop_timestamp
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -20,32 +21,38 @@ def _requested_participants(payload: dict) -> int:
 
 
 def _requested_date(payload: dict) -> date:
-    start = payload["message"]["intent"]["fulfillment"]["start"]["time"]["range"]["start"]
+    start = find_stop(payload["message"]["intent"]["fulfillment"], "START")["time"]["range"]["start"]
     return date.fromisoformat(start[:10])
 
 
 def _destination(payload: dict) -> str:
-    return payload["message"]["intent"]["fulfillment"]["location"]["descriptor"]["name"].strip().lower()
+    return stop_city(payload["message"]["intent"]["fulfillment"], "START").strip().lower()
+
+
+def _fulfillment(experience: dict, experience_date: date) -> dict:
+    start = datetime.combine(experience_date, time(9, 0), tzinfo=IST)
+    end = start + timedelta(minutes=experience["duration_minutes"])
+    location = {"id": experience["city"]["code"], "descriptor": {"name": experience["city"]["city"]}}
+    return {
+        "id": f"experience-fulfillment-{experience['experience_id']}",
+        "type": "EXPERIENCE",
+        "stops": [
+            {"type": kind, "location": location,
+             "time": {"timestamp": moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}}
+            for kind, moment in (("START", start), ("END", end))
+        ],
+    }
 
 
 def _item(experience: dict, experience_date: date, provider: dict) -> tuple[dict, dict]:
-    start = datetime.combine(experience_date, time(9, 0), tzinfo=IST)
-    end = start + timedelta(minutes=experience["duration_minutes"])
-    fulfillment_id = f"experience-fulfillment-{experience['experience_id']}"
+    fulfillment = _fulfillment(experience, experience_date)
     location_id = experience["city"]["code"]
     category_id = experience["category"]
-    fulfillment = {
-        "id": fulfillment_id,
-        "type": "EXPERIENCE",
-        "location": {"id": location_id, "descriptor": {"name": experience["city"]["city"]}},
-        "start": {"time": {"timestamp": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}},
-        "end": {"time": {"timestamp": end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}},
-    }
     item = {
         "id": experience["experience_id"],
         "descriptor": {"name": experience["name"], "short_desc": experience["description"]},
         "category_ids": [category_id],
-        "fulfillment_ids": [fulfillment_id],
+        "fulfillment_ids": [fulfillment["id"]],
         "location_ids": [location_id],
         "price": {
             "currency": experience["price"]["currency"],
@@ -53,7 +60,7 @@ def _item(experience: dict, experience_date: date, provider: dict) -> tuple[dict
         },
         "quantity": {"available": {"count": experience["slots_remaining"]}},
         "tags": [
-            {"descriptor": {"code": "DURATION_MINUTES"}, "value": str(experience["duration_minutes"])},
+            {"descriptor": {"code": "DURATION_MINUTES"}, "list": [{"value": str(experience["duration_minutes"])}]},
             {"descriptor": {"code": "IMAGES"}, "list": [{"value": image} for image in experience.get("images", [])]},
             {"descriptor": {"code": "HIGHLIGHTS"}, "list": [{"value": value} for value in experience.get("highlights", [])]},
         ],
@@ -144,8 +151,7 @@ def _selection_data(request: dict) -> tuple[dict, dict, int, date] | None:
     tags = _tag_map(order.get("tags", []), "TDE_EXPERIENCE_BOOKING")
     try:
         requested_date = date.fromisoformat(tags["DATE"])
-        start = datetime.fromisoformat(fulfillment["start"]["time"]["timestamp"].replace("Z", "+00:00"))
-        destination = fulfillment["location"]["descriptor"]["name"].strip().lower()
+        start = datetime.fromisoformat(stop_timestamp(fulfillment, "START").replace("Z", "+00:00"))
         if start.astimezone(IST).date() != requested_date:
             return None
     except (KeyError, TypeError, AttributeError, ValueError):
@@ -160,44 +166,38 @@ def build_experience_on_select(data: dict, request: dict) -> dict:
     context = _context(request, "on_select", provider)
     selection = _selection_data(request)
     order = request.get("message", {}).get("order", {})
-    if not selection or order.get("provider", {}).get("id") != provider["id"]:
-        return {"context": context, "error": {"code": "30005", "message": "Experience selection details are invalid."}}
+    if order.get("provider", {}).get("id") != provider["id"]:
+        return {"context": context, "error": {"code": ErrorCode.PROVIDER_NOT_FOUND, "message": "Selected provider is unknown."}}
+    if not selection:
+        return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Experience selection details are invalid."}}
     item, fulfillment, quantity, requested_date = selection
     experience = _experience(data, str(item.get("id", "")))
     tags = _tag_map(order.get("tags", []), "TDE_EXPERIENCE_BOOKING")
+    if experience is None:
+        return {"context": context, "error": {"code": ErrorCode.ITEM_NOT_FOUND, "message": "Selected experience is unavailable."}}
+    if quantity > experience.get("slots_remaining", 0):
+        return {"context": context, "error": {"code": ErrorCode.QUANTITY_UNAVAILABLE, "message": "Experience date or capacity is unavailable."}}
     if (
-        experience is None
-        or tags.get("DESTINATION", "").strip().lower() != experience["city"]["city"].strip().lower()
-        or fulfillment.get("location", {}).get("descriptor", {}).get("name", "").strip().lower()
-            != experience["city"]["city"].strip().lower()
+        tags.get("DESTINATION", "").strip().lower() != experience["city"]["city"].strip().lower()
         or requested_date < datetime.now(IST).date()
-        or quantity > experience.get("slots_remaining", 0)
         or tags.get("FULFILLMENT_ID") != f"experience-fulfillment-{experience['experience_id']}"
     ):
-        return {"context": context, "error": {"code": "30005", "message": "Experience date or capacity is unavailable."}}
-    start = datetime.combine(requested_date, time(9, 0), tzinfo=IST)
-    end = start + timedelta(minutes=experience["duration_minutes"])
-    fulfillment = {
-        "id": f"experience-fulfillment-{experience['experience_id']}",
-        "type": "EXPERIENCE",
-        "location": {"id": experience["city"]["code"], "descriptor": {"name": experience["city"]["city"]}},
-        "start": {"time": {"timestamp": start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}},
-        "end": {"time": {"timestamp": end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}},
-    }
+        return {"context": context, "error": {"code": ErrorCode.FULFILLMENT_UNAVAILABLE, "message": "Experience date or capacity is unavailable."}}
+    fulfillment = _fulfillment(experience, requested_date)
     if fulfillment != order.get("fulfillments", [{}])[0]:
-        return {"context": context, "error": {"code": "30005", "message": "Experience date or time is unavailable."}}
+        return {"context": context, "error": {"code": ErrorCode.FULFILLMENT_UNAVAILABLE, "message": "Experience date or time is unavailable."}}
     unit_price = Decimal(str(experience["price"]["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     total = (unit_price * quantity).quantize(Decimal("0.01"))
     return {
         "context": context,
         "message": {"order": {
             "id": f"order-{request['context']['transaction_id'][:12]}-{experience['experience_id']}",
-            "state": "SELECTED",
+            "type": "DRAFT",
             "provider": {"id": provider["id"], "descriptor": {"name": provider["name"]}},
             "items": [{
                 "id": experience["experience_id"],
                 "descriptor": {"name": experience["name"]},
-                "fulfillment": fulfillment,
+                "fulfillment_ids": [fulfillment["id"]],
                 "price": {"currency": experience["price"]["currency"], "value": f"{unit_price:.2f}"},
                 "quantity": {"selected": {"count": quantity}, "available": {"count": experience["slots_remaining"]}},
             }],
@@ -221,7 +221,7 @@ def build_experience_on_init(data: dict, request: dict) -> dict:
     selected_order = selected["message"]["order"]
     quote_currency = order.get("quote", {}).get("price", {}).get("currency")
     if quote_currency != selected_order["quote"]["price"]["currency"]:
-        return {"context": context, "error": {"code": "30006", "message": "Experience quote currency changed."}}
+        return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Experience quote currency changed."}}
     expiry = _tag_map(order.get("tags", []), "TDE_QUOTE").get("EXPIRES_AT", "")
     try:
         expires_at = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
@@ -229,7 +229,7 @@ def build_experience_on_init(data: dict, request: dict) -> dict:
     except ValueError:
         expired = True
     if expired:
-        return {"context": context, "error": {"code": "30005", "message": "Experience quote expired."}}
+        return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Experience quote expired."}}
     submitted_price = order.get("quote", {}).get("price", {})
     try:
         submitted_amount = Decimal(submitted_price.get("value", ""))
@@ -241,7 +241,7 @@ def build_experience_on_init(data: dict, request: dict) -> dict:
     except (InvalidOperation, TypeError, ValueError):
         valid_quote = False
     if not valid_quote:
-        return {"context": context, "error": {"code": "30005", "message": "Experience quote is invalid."}}
+        return {"context": context, "error": {"code": ErrorCode.QUOTE_UNAVAILABLE, "message": "Experience quote is invalid."}}
     participant_tag = next(
         (tag.get("list", []) for tag in order.get("tags", [])
          if tag.get("descriptor", {}).get("code") == "TDE_PARTICIPANTS"),
@@ -274,13 +274,12 @@ def build_experience_on_init(data: dict, request: dict) -> dict:
         or not valid_person_ages(ages, quantity)
         or not valid_lead_contact(billing)
     ):
-        return {"context": context, "error": {"code": "30005", "message": "Participant or contact details are invalid."}}
+        return {"context": context, "error": {"code": ErrorCode.INVALID_REQUEST, "message": "Participant or contact details are invalid."}}
     return {
         "context": context,
         "message": {"order": {
             **selected_order,
             "id": f"order-{request['context']['transaction_id'][:8]}-{request['context']['message_id'][:8]}-{selected_order['items'][0]['id']}",
-            "state": "INITIALIZED",
             "billing": billing,
             "tags": order.get("tags", []),
             "payments": [{

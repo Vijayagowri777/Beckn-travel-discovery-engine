@@ -13,7 +13,6 @@ def build_transport_select(
     item: dict,
     fulfillment: dict,
     quantity: int,
-    travel_date: str,
 ) -> dict:
     return {
         "context": {
@@ -36,9 +35,7 @@ def build_transport_select(
                     "id": item["id"],
                     "quantity": {"selected": {"count": quantity}},
                 }],
-                # TDE convention used by the local mock providers to revalidate
-                # the selected service date without changing Core's order shape.
-                "fulfillment_date": travel_date,
+                "fulfillments": [fulfillment],
             },
         },
     }

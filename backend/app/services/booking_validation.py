@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from protocol.contracts import ProtocolError
+from protocol.orders import order_state, set_order_state
 
 
 def _same_price(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -27,7 +28,7 @@ def validate_confirmed_order(attempt: dict[str, Any], order: dict[str, Any]) -> 
     initialized = attempt.get("providerOrder", {})
     if (
         order.get("id") != initialized.get("id")
-        or order.get("state") != "CONFIRMED"
+        or order_state(order) != "CONFIRMED"
         or order.get("provider", {}).get("id") != attempt.get("item", {}).get("provider_id")
     ):
         raise ProtocolError("Confirmation order or provider mismatch.")
@@ -80,8 +81,7 @@ def validate_cancelled_order(attempt: dict[str, Any], order: dict[str, Any]) -> 
     if (
         not isinstance(confirmed, dict)
         or order.get("id") != confirmed.get("id")
-        or order.get("state") != "CANCELLED"
-        or order.get("status") != "CANCELLED"
+        or order_state(order) != "CANCELLED"
         or cancellation.get("cancelled_by") != "CONSUMER"
         or reason.get("id") != "TDE_USER_REQUEST"
         or descriptor.get("short_desc") != attempt.get("cancelReason")
@@ -97,14 +97,13 @@ def validate_cancelled_order(attempt: dict[str, Any], order: dict[str, Any]) -> 
 
     original = deepcopy(confirmed)
     received = deepcopy(order)
-    for field in ("state", "status", "cancellation", "updated_at"):
+    for field in ("state", "type", "status", "cancellation", "updated_at"):
         original.pop(field, None)
         received.pop(field, None)
     if received != original:
         raise ProtocolError("Cancellation changed confirmed booking details.")
     comparable = deepcopy(order)
-    comparable["state"] = "CONFIRMED"
-    comparable.pop("status", None)
+    set_order_state(comparable, "CONFIRMED")
     comparable.pop("cancellation", None)
     comparable.pop("updated_at", None)
     validate_confirmed_order(attempt, comparable)

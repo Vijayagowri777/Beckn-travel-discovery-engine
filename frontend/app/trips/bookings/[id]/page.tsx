@@ -4,7 +4,7 @@ import Footer from "@/components/Footer";
 import BookingManagement from "@/components/BookingManagement";
 import { ServerApiError, serverApiFetch } from "@/lib/serverApi";
 import type { BookingRecord } from "@/lib/api";
-import { formatBookingDate, formatProviderDateTime, transportSchedule } from "@/lib/booking-dates";
+import { formatBookingDate, formatProviderDateTime, providerTimestamp, transportSchedule } from "@/lib/booking-dates";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -44,8 +44,7 @@ function dateTime(booking: BookingRecord): string {
   const date = formatBookingDate(rawDate);
   const time = booking.display.time || "";
   if (booking.kind === "hotel") return date;
-  const timestamp = booking.order.fulfillments?.[0]?.start?.time?.timestamp;
-  return formatProviderDateTime(timestamp || "") || [date, time ? `${time} IST` : ""].filter(Boolean).join(", ");
+  return formatProviderDateTime(providerTimestamp(booking, "start")) || [date, time ? `${time} IST` : ""].filter(Boolean).join(", ");
 }
 
 function paymentLabel(booking: BookingRecord): string {

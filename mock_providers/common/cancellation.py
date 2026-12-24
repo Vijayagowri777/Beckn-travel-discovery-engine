@@ -3,10 +3,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 from common.order_store import cancel_provider_order, get_order, get_order_owner
+from protocol.orders import ErrorCode, set_order_state, stop_timestamp
 
 
-def _error(context: dict[str, Any], message: str) -> dict[str, Any]:
-    return {"context": context, "error": {"code": "30005", "message": message}}
+def _error(context: dict[str, Any], message: str, code: str = ErrorCode.CANCELLATION_NOT_POSSIBLE) -> dict[str, Any]:
+    return {"context": context, "error": {"code": code, "message": message}}
 
 
 def _scheduled_start(order: dict[str, Any], kind: str) -> datetime | None:
@@ -22,16 +23,7 @@ def _scheduled_start(order: dict[str, Any], kind: str) -> datetime | None:
                 if isinstance(check_in, str):
                     return datetime.fromisoformat(check_in + "T00:00:00+00:00")
     for fulfillment in order.get("fulfillments", []):
-        start = fulfillment.get("start", {}).get("time", {}).get("timestamp")
-        if not start:
-            start = next(
-                (
-                    stop.get("time", {}).get("timestamp")
-                    for stop in fulfillment.get("stops", [])
-                    if stop.get("type") == "START"
-                ),
-                None,
-            )
+        start = stop_timestamp(fulfillment, "START")
         if isinstance(start, str):
             moment = datetime.fromisoformat(start.replace("Z", "+00:00"))
             if moment.tzinfo is None:
@@ -54,16 +46,16 @@ def build_on_cancel(data: dict[str, Any], request: dict[str, Any], kind: str) ->
     reason_id = message.get("cancellation_reason_id")
     reason = message.get("descriptor", {}).get("short_desc")
     if reason_id != "TDE_USER_REQUEST" or not isinstance(reason, str) or not reason.strip():
-        return _error(context, "A cancellation reason is required.")
+        return _error(context, "A cancellation reason is required.", ErrorCode.INVALID_CANCELLATION_REASON)
     if not isinstance(order_id, str) or not order_id:
-        return _error(context, "Provider order reference is missing.")
+        return _error(context, "Provider order reference is missing.", ErrorCode.INVALID_REQUEST)
 
     transaction_id = request["context"]["transaction_id"]
     bap_id = request["context"]["bap_id"]
     owner = get_order_owner(provider["bpp_id"], order_id)
     stored = get_order(provider["bpp_id"], order_id)
     if owner is None or stored is None or owner[:2] != (transaction_id, bap_id):
-        return _error(context, "Provider order was not found for this BAP transaction.")
+        return _error(context, "Provider order was not found for this BAP transaction.", ErrorCode.ORDER_NOT_FOUND)
     if owner[2] == "CANCELLED":
         return {"context": context, "message": {"order": stored}}
     if owner[2] != "CONFIRMED":
@@ -76,8 +68,7 @@ def build_on_cancel(data: dict[str, Any], request: dict[str, Any], kind: str) ->
         return _error(context, "Cancellation is not eligible after the scheduled service start.")
 
     cancelled = deepcopy(stored)
-    cancelled["state"] = "CANCELLED"
-    cancelled["status"] = "CANCELLED"
+    set_order_state(cancelled, "CANCELLED")
     cancelled["cancellation"] = {
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "cancelled_by": "CONSUMER",

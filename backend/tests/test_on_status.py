@@ -25,6 +25,7 @@ from common.status import build_on_status
 from app.services.confirm_order_builder import build_confirm
 from app.services.status_order_builder import build_status
 from protocol.contracts import ProtocolError, ack
+from protocol.orders import set_order_state
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "mock_providers"))
@@ -55,7 +56,7 @@ def _attempt_and_status():
         "requestedQuantity": initialized["items"][0]["quantity"]["selected"]["count"],
     })
     order = deepcopy(initialized)
-    order["state"] = "CONFIRMED"
+    set_order_state(order, "CONFIRMED")
     order["tags"].append({
         "descriptor": {"code": "TDE_PRICE_ACCEPTANCE"},
         "list": [
@@ -93,7 +94,7 @@ def _request(payload):
         "type": "http",
         "method": "POST",
         "scheme": "http",
-        "path": "/api/on_status",
+        "path": "/on_status",
         "headers": [(b"content-type", b"application/json")],
         "query_string": b"",
         "server": ("localhost", 8000),
@@ -112,7 +113,7 @@ def _request(payload):
 def _cancelled_status():
     attempt, action, callback = _attempt_and_status()
     confirmed = deepcopy(callback["message"]["order"])
-    confirmed["state"] = "CONFIRMED"
+    set_order_state(confirmed, "CONFIRMED")
     attempt.update({
         "state": "CONFIRMED",
         "confirmState": "CONFIRMED",
@@ -122,7 +123,7 @@ def _cancelled_status():
         "cancelReason": "Plans changed",
     })
     cancelled = deepcopy(confirmed)
-    cancelled.update({"state": "CANCELLED", "status": "CANCELLED"})
+    set_order_state(cancelled, "CANCELLED")
     cancelled["cancellation"] = {
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "cancelled_by": "CONSUMER",
@@ -173,7 +174,7 @@ class OnStatusCallbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_initialized_provider_status_does_not_resolve_pending_confirmation(self):
         attempt, action, callback = _attempt_and_status()
-        callback["message"]["order"]["state"] = "INITIALIZED"
+        set_order_state(callback["message"]["order"], "INITIALIZED")
         callback["message"]["order"]["tags"] = deepcopy(attempt["providerOrder"]["tags"])
         response, repository = await self._invoke(attempt, action, callback)
         self.assertEqual(response["message"]["ack"]["status"], "ACK")
@@ -182,7 +183,7 @@ class OnStatusCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_provider_not_found_status_does_not_fail_or_confirm_booking(self):
         attempt, action, callback = _attempt_and_status()
         callback.pop("message")
-        callback["error"] = {"code": "30005", "message": "Order not found."}
+        callback["error"] = {"code": "30010", "message": "Order not found."}
         response, repository = await self._invoke(attempt, action, callback)
         self.assertEqual(response["message"]["ack"]["status"], "ACK")
         repository.update_confirm.assert_not_awaited()
@@ -278,7 +279,7 @@ class OnStatusCallbackTests(unittest.IsolatedAsyncioTestCase):
         attempt["state"] = "CONFIRMED"
         attempt["confirmState"] = "CONFIRMED"
         attempt["confirmSource"] = "ON_CONFIRM"
-        callback["message"]["order"]["state"] = "INITIALIZED"
+        set_order_state(callback["message"]["order"], "INITIALIZED")
         callback["message"]["order"]["tags"] = deepcopy(attempt["providerOrder"]["tags"])
         response, repository = await self._invoke(attempt, action, callback, latest=False)
         self.assertEqual(response["message"]["ack"]["status"], "ACK")
@@ -293,7 +294,7 @@ class OnStatusCallbackTests(unittest.IsolatedAsyncioTestCase):
         initialized = deepcopy(init_callback["message"]["order"])
         confirm_message_id = str(uuid4())
         confirmed = deepcopy(initialized)
-        confirmed["state"] = "CONFIRMED"
+        set_order_state(confirmed, "CONFIRMED")
         confirm_callback = {
             "context": {
                 **init_callback["context"],
@@ -337,7 +338,7 @@ class OnStatusCallbackTests(unittest.IsolatedAsyncioTestCase):
         repository.get_for_callback.return_value = attempt
         repository.get_for_user.return_value = attempt
         request = _request(confirm_callback)
-        request.scope["path"] = "/api/on_confirm"
+        request.scope["path"] = "/on_confirm"
         with patch.object(on_confirm, "get_db", return_value=None), patch.object(
             on_confirm, "TransportSelectionRepository", return_value=repository
         ), patch.object(on_confirm, "finish", return_value=True):

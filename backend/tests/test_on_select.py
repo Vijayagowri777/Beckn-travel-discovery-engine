@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 from pathlib import Path
 import sys
 import unittest
@@ -10,6 +11,7 @@ from starlette.requests import Request
 
 from app.api import on_select as callback_module
 from app.services.beckn_order_builder import build_transport_select
+from bus_offer import bus_fulfillment
 from common.beckn_converter import build_on_select
 from protocol.contracts import ProtocolError
 
@@ -27,9 +29,8 @@ def _attempt_and_callback(state="SELECT_REQUESTED"):
         message_id=message_id,
         provider=provider,
         item={"id": "BUS-001", "provider_id": data["provider"]["id"]},
-        fulfillment={},
+        fulfillment=bus_fulfillment(data, date.today() + timedelta(days=1)),
         quantity=1,
-        travel_date="2026-10-28",
     )
     callback = build_on_select(data, select_request)
     attempt = {
@@ -51,7 +52,7 @@ def _request(payload):
         "type": "http",
         "method": "POST",
         "scheme": "http",
-        "path": "/api/on_select",
+        "path": "/on_select",
         "headers": [(b"content-type", b"application/json")],
         "query_string": b"",
         "server": ("localhost", 8000),
